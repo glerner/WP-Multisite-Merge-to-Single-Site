@@ -5,20 +5,22 @@
  * Retags stale wp_template/wp_template_part rows on one SOURCE
  * multisite site to that site's active theme.
  *
- * A stale row is a template still owned by a dormant theme
- * (post_name "oldtheme//slug", wp_theme term = oldtheme) while the
- * site runs another theme. Pages that resolve to it render nothing.
- * Retagging the row -- not editing each page -- fixes every page
- * that resolves to that slug at once. See
- * src/Migration/TemplateRetagger.php for what each retag changes.
+ * A row is dormant when its post_name still holds the old
+ * "theme//slug" storage format (resolution only matches bare
+ * slugs), or when its wp_theme term is not the active stylesheet
+ * (or is missing). Pages that resolve to a dormant row render
+ * nothing. Retagging the row -- not editing each page -- fixes
+ * every page that resolves to that slug at once: post_name becomes
+ * the bare slug and the wp_theme term points at the active theme.
+ * See src/Migration/TemplateRetagger.php for the exact changes.
  *
  * Without --apply the script only prints the plan; every row is
  * annotated so a human can decide:
- *   CONFIRMED PRESENT : an activetheme//slug row already exists, so
- *                       retagging creates a duplicate slug. Decide
- *                       which template should win first, or exclude
- *                       the row with --only.
- *   UNCONFIRMED       : no activetheme//slug row exists, so this row
+ *   CONFIRMED PRESENT : a live row (same slug, active term) already
+ *                       exists, so retagging creates a duplicate.
+ *                       Decide which template should win first, or
+ *                       exclude the row with --only.
+ *   UNCONFIRMED       : no live row covers that slug, so this row
  *                       becomes the live template for that slug.
  * wp_global_styles rows are reported only -- they are dormant theme
  * customizations, not page templates.
@@ -96,24 +98,26 @@ if ( $operations === array() ) {
 foreach ( $operations as $operation ) {
 	$logger->info(
 		sprintf(
-			'post %d "%s" (%s) -> "%s"',
+			'post %d "%s" (%s, theme "%s") -> "%s" (theme "%s")',
 			$operation['id'],
 			$operation['oldName'],
 			$operation['postType'],
-			$operation['newName']
+			$operation['oldTheme'] !== '' ? $operation['oldTheme'] : '(none)',
+			$operation['newName'],
+			$active
 		)
 	);
 	if ( $operation['activeExists'] ) {
 		$logger->info(
-			sprintf( '  CONFIRMED PRESENT: "%s" already exists -- retagging makes a duplicate slug; pick a winner first.', $operation['newName'] )
+			sprintf( '  CONFIRMED PRESENT: a live "%s" row already exists -- retagging makes a duplicate slug; pick a winner first.', $operation['slug'] )
 		);
 	} else {
 		$logger->info(
-			sprintf( '  UNCONFIRMED: no "%s" row -- this row becomes the live template for slug "%s".', $operation['newName'], $operation['slug'] )
+			sprintf( '  UNCONFIRMED: no live "%s" row -- this row becomes the live template for that slug.', $operation['slug'] )
 		);
 	}
 	$logger->info(
-		sprintf( '  _wp_page_template refs to "%s": %d', $operation['oldName'], $operation['metaRefs'] )
+		sprintf( '  _wp_page_template refs to "%s": %d', $operation['oldId'] !== '' ? $operation['oldId'] : '(none)', $operation['metaRefs'] )
 	);
 }
 

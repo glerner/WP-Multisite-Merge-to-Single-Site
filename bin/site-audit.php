@@ -231,7 +231,9 @@ foreach ( $sites as $site ) {
 		&& $context->templateOption !== $context->parentStylesheet ) {
 		$logger->warning(
 			sprintf(
-				'Site %d `template` option mismatch: option="%s" but the active theme header resolves parent="%s" -- the theme header wins.',
+				'Site %d `template` option mismatch: option="%s" but the active theme header resolves parent="%s"'
+				. ' -- file lookup follows the option while patterns register for the header theme;'
+				. ' split resolution can render parts empty. See docs/template-troubleshooting.md (Mode A).',
 				$site->blogId,
 				$context->templateOption,
 				$context->parentStylesheet ?? 'none'

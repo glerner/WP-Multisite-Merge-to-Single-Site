@@ -4,9 +4,11 @@
 /**
  * Migration entry point. Runs the implemented phases in dependency
  * order (PLAN.md §5): Users, Terms, Media, Posts/pages/CPTs,
- * Comments (+ commentmeta), Menus (+ widgets), then generic Options
- * (+ per-plugin option rules). Phase 8 (URL rewriting) is not built
- * yet and will be appended here as it lands.
+ * Comments (+ commentmeta), Menus (+ widgets), generic Options
+ * (+ per-plugin option rules), then URL rewriting + the redirect map
+ * (PLAN.md §7.6): source domains in destination content/postmeta/
+ * options collapse onto destination_url, and the six redirect-map
+ * files are written when `generate_redirect_files` is on.
  *
  * Usage:
  *   php bin/migrate.php [--move-media-only] [--dry-run] [--site=<blog_id>] [--migrate-admin-emails] [--config=<dir>] [--help]
@@ -66,6 +68,7 @@ use MergeMultisite\Migration\Site;
 use MergeMultisite\Migration\SiteSelector;
 use MergeMultisite\Migration\TermMigrator;
 use MergeMultisite\Migration\UploadsPathResolver;
+use MergeMultisite\Migration\UrlRewriteMigrator;
 use MergeMultisite\Migration\UserMigrator;
 use MergeMultisite\Migration\WidgetMigrator;
 use MergeMultisite\Report\MenuOverviewReportWriter;
@@ -164,6 +167,7 @@ try {
 		$reports['menus'] = ( new MenuMigrator() )->migrate( $source, $destination, $config, $sites, $idMap, $mapTable, $dryRun, $logger );
 		$reports['widgets'] = ( new WidgetMigrator() )->migrate( $source, $destination, $config, $sites, $idMap, $mapTable, $dryRun, $logger );
 		$reports['options'] = ( new OptionsMigrator() )->migrate( $source, $destination, $config, $sites, $idMap, $mapTable, $dryRun, $logger );
+		$reports['urls'] = ( new UrlRewriteMigrator( $projectRoot . '/var/reports' ) )->migrate( $source, $destination, $config, $sites, $idMap, $mapTable, $dryRun, $logger );
 	}
 
 	// --migrate-admin-emails: finalize the destination admin's email
@@ -232,13 +236,19 @@ try {
 		$reportPaths = array( $reportPath );
 		$reportPaths = array_merge( $reportPaths, $overviewPaths );
 
+		// $reports is a per-phase union of report shapes; widening the
+		// options report to a general array keeps PHPStan from flagging
+		// optional offsets (front_page) on the closed literal key set.
+		/** @var array<string, mixed> $optionsReport */
+		$optionsReport = $reports['options'];
+
 		( new PostMigrationTodoWriter() )->writeAll(
 			array(
 				'generated_at'         => date( 'Y-m-d H:i:s' ),
 				'destination_admin_url' => rtrim( $config->destinationUrl, '/' ) . '/wp-admin/',
 				'login_note'           => 'Log in with the destination admin account you created (the same login as your source admin).',
-				'front_page'           => $reports['options']['front_page'] ?? null,
-				'active_plugins_union' => $reports['options']['active_plugins_union'],
+				'front_page'           => $optionsReport['front_page'] ?? null,
+				'active_plugins_union' => $optionsReport['active_plugins_union'],
 				'report_paths'         => $reportPaths,
 				'log_path'             => $logPath,
 			),
@@ -249,5 +259,8 @@ try {
 	$logger->info( sprintf( 'Migration run complete%s; report: %s', $dryRun ? ' (dry run)' : '', $reportPath ) );
 } catch ( \Throwable $exception ) {
 	$logger->error( sprintf( 'Migration aborted: %s', $exception->getMessage() ) );
+	foreach ( explode( "\n", $exception->getTraceAsString() ) as $traceLine ) {
+		$logger->error( '  ' . $traceLine );
+	}
 	exit( 1 );
 }

@@ -13,10 +13,11 @@
  * Options:
  *   --strict          Exit non-zero on warnings too, not just errors.
  *   --config          Directory containing config.php/sites.php/etc. Defaults to ../config.
- *   --list-sites      Paste-ready sites.php entries (one array(...) per
- *                     site, include/category_name included; deleted sites
- *                     appear too, marked 'include' => false + 'deleted' =>
- *                     true) to drop into config/sites.php.
+ *   --list-sites      Paste-ready sites.php entries (one multi-line
+ *                     array(...) block per site, include/category_name
+ *                     included; deleted sites appear too, marked
+ *                     'include' => false + 'deleted' => true) to drop
+ *                     into config/sites.php.
  *   --list-sites-php  Complete sites.php file (see SitesPhpExporter) --
  *                     preserves any include/category overrides already in
  *                     sites.php, so re-running this after editing it is safe.
@@ -50,6 +51,7 @@ use MergeMultisite\Audit\Checks\PluginRepoCheck;
 use MergeMultisite\Audit\Checks\PodsDetectionCheck;
 use MergeMultisite\Audit\Checks\TemplateSlugCollisionCheck;
 use MergeMultisite\Audit\Checks\TermCaseCollisionCheck;
+use MergeMultisite\Audit\Checks\ThemeResolutionCheck;
 use MergeMultisite\Audit\Checks\UserConflictCheck;
 use MergeMultisite\Config\ConfigException;
 use MergeMultisite\Config\ConfigLoader;
@@ -135,6 +137,7 @@ $checks = array(
 	new MediaFilenameCheck(),
 	new TermCaseCollisionCheck( new TermMergeResolver( $config->mainSite ) ),
 	new TemplateSlugCollisionCheck(),
+	new ThemeResolutionCheck(),
 	new PluginDataCheck(),
 	new PluginRepoCheck(),
 	new PodsDetectionCheck(),

@@ -1,10 +1,18 @@
 # WordPress Multisite → Single Site Merge: Project Plan
 
-Status: **Phases 0–7 built** (integrity checker runs against the real
-source DB; 402 PHPUnit tests — unit + SQLite-backed integration —
-PHPCS + PHPStan clean). Phases 3–7 (`bin/migrate.php`: users → terms →
-media → posts → comments → menus/widgets → options) are implemented;
-Phase 8 (URL rewriting + redirect maps) is next.
+Status: **Phases 0–8 built** (integrity checker runs against the real
+source DB; 444 PHPUnit tests — unit + SQLite-backed integration —
+PHPCS + PHPStan clean). All eight phases of `bin/migrate.php` are
+implemented (users → terms → media → posts → comments →
+menus/widgets → options → URL rewriting + redirect map). Phase 9's
+first real local run is done; verification is underway. Supporting
+tools added since:
+- `bin/bootstrap.php` — shared error logging to
+  `var/logs/php-errors.log`.
+- `CliUsage` — unified `--help`/usage output per entry point.
+- `AdminAccountUpdater` — admin login rename + email finalize.
+- `bin/retag-templates.php` — source-side stale-template repair, no
+  WP-CLI needed.
 
 Location: `~/sites/merge-multisite` (standalone project).
 
@@ -358,17 +366,35 @@ fixing the byte-length prefixes PHP's serialization format requires
   parent `product`), so the audit labels it non-frontend rather than
   assigning it a template. Its `post_parent` → product link is already
   covered by the two-pass parent fix.
-- **Theme-scoped WP storage types**: `wp_global_styles` (per-theme
-  theme.json customizations) and `wp_navigation` (block nav menus) are
-  keyed to the source stylesheet in `post_name`, same as
-  `wp_template`/`wp_template_part` — they get the same
-  retag-or-leave-dormant decision on merge. `custom_css` (Customizer
-  Additional CSS) migrates with the posts table but is keyed to the old
-  theme; the audit summary quotes each site's CSS verbatim for manual
-  copying. `bin/retag-templates.sh` generates a reviewable per-site
-  retag script for stale `wp_template`/`wp_template_part` rows
-  (annotating each with whether the active theme already has that
-  slug); `wp_global_styles` rows are flagged as comments only.
+- **Theme-scoped WP storage types** — keyed to the source stylesheet
+  in `post_name`, same as `wp_template`/`wp_template_part`:
+  - `wp_global_styles` (per-theme theme.json customizations) and
+    `wp_navigation` (block nav menus) get the same
+    retag-or-leave-dormant decision on merge.
+  - `custom_css` (Customizer Additional CSS) migrates with the posts
+    table but is keyed to the old theme; the audit summary quotes
+    each site's CSS verbatim for manual copying.
+- **`bin/retag-templates.php`** (`TemplateRetagger`) — repairs stale
+  `wp_template`/`wp_template_part` rows on one source site:
+  - plan-only by default, CONFIRMED PRESENT/UNCONFIRMED per row;
+  - `--apply` inside a transaction;
+  - `--only=<slug,...>` to narrow;
+  - plain SQL via the configured source `Connection` — no WP-CLI or
+    lando binary needed;
+  - supersedes the older `bin/retag-templates.sh` generator.
+- **Classic (non-block) themes — decided: detect and report only.**
+  - A classic-theme site has no `wp_template`/`wp_template_part`/
+    `wp_global_styles` rows, so nothing template-related exists to
+    migrate — no code path needed beyond an explicit report line
+    naming each site's theme type.
+  - Detection via `templates/` + `theme.json` presence under
+    `{wp-content}/themes/{stylesheet}` on the source filesystem —
+    row presence alone can't tell "block theme, zero customizations"
+    from "classic theme".
+  - The merge consolidates to ONE theme; the recommendation is that
+    the destination run a block theme (more flexible, keeps gaining
+    core features). Classic-theme sites contribute content, not
+    theme templates.
 - **Plugin-internal post types** (Jetpack sitemap/migration rows
   `jp_sitemap`, `jp_sitemap_master`, `jp_img_sitemap`,
   `jetpack_migration`; error logs like `asa-errors`; caches like
@@ -492,6 +518,18 @@ fixing the byte-length prefixes PHP's serialization format requires
   (login not on the destination, or no `admin_user_id`) is warned and
   the account migrates normally — never silently dropped. PostMigrator
   needs no changes: it resolves authors through the same IdMap entry.
+- **Destination admin identity (implemented):**
+  - `admin_user_id` — identifies the pre-created admin the migrator
+    never touches or duplicates.
+  - `admin_user_login` — renames its `user_login` + `user_nicename`
+    directly in `wp_users` via `bin/harden-admin-id.php`
+    (WordPress/WP-CLI refuse login changes everywhere). Applied
+    during a normal renumber run or alone via `--rename-login`,
+    which aborts if the setting is absent.
+  - `admin_user_email` — written onto the account only when
+    `migrate.php` runs with `--migrate-admin-emails`, the opt-in
+    finalizing step. Local testing keeps local-only `*.lndo.site`
+    addresses; real inboxes never get dev-site mail.
 
 ### 7.4 Comments (✅ implemented, Phase 6)
 - Migrated with `comment_post_ID` rewritten via the posts IdMap
@@ -677,7 +715,7 @@ rest are documentation:
     `gl-debug-mode-only-you.php`) are **ignored completely**, per your
     instruction — not even reported.
 
-### 7.6 URL rewriting & redirects
+### 7.6 URL rewriting & redirects (✅ implemented, Phase 8)
 
 This is the most consequential correctness area, so to be precise about
 what changes:
@@ -901,6 +939,14 @@ blocking issues are found; `--strict` flag to also fail on warnings.
 - Structured logging (`var/logs/migrate-{timestamp}.log`) at
   info/warning/error levels; a final summary (counts per entity type,
   per site, elapsed time, warnings) printed to console and saved.
+- Every `bin/*.php` entry point requires `bin/bootstrap.php`:
+  - PHP's own error channel points at `var/logs/php-errors.log`;
+  - all severities are logged, including deprecations;
+  - stack traces are untruncated and still echoed to STDERR.
+- Every command also prints its `Usage:` line on each run and its
+  full docblock on `--help`, both sourced from the file's own
+  docblock via `src/Support/CliUsage.php` so the text never drifts
+  from a duplicated heredoc.
 - **Post-migration to-do list** — every real (non-media-only) run
   writes `var/reports/to-do-list.md` via `PostMigrationTodoWriter`.
   It lists:
@@ -1030,10 +1076,40 @@ blocking issues are found; `--strict` flag to also fail on warnings.
      - The only needs_adapter candidate (Pods) was confirmed unused.
    - Unit + SQLite-backed integration tests.
 9. **Phase 8** — URL rewriting (domain collapsing) + redirect map (all
-   6 formats).
+   6 formats). ✅ Implemented.
+   - `RedirectMap` — old→new permalink map for every migrated post:
+     - old URLs from source hierarchy via PostHierarchyResolver;
+     - new URLs from destination rows + IdMap;
+     - emits the exported entries plus the `host|path` and `?p=`
+       lookup maps the rewriter consumes.
+   - `UrlRewriter` — pure per-string rewriter (literal and
+     JSON-escaped URL forms). Resolution order:
+     1. redirect-map hit;
+     2. `?p=`/`page_id`/`attachment_id` query remap;
+     3. uploads-path transform (`sites/{id}` strip, `_site{id}`
+        rename map, legacy `blogs.dir`/`files/`);
+     4. domain-collapse fallback.
+   - `UrlRewriteMigrator` — the phase itself:
+     - scans destination posts/postmeta/options for source domains;
+     - rewrites in place, serialized-safe;
+     - writes the 6 redirect formats via RedirectMapBuilder under
+       `generate_redirect_files`;
+     - resumable: rewritten rows no longer match the domain filter.
+   - `ShortcodeIdRewriter` — remaps attachment IDs inside whitelisted
+     shortcodes (`[gallery ids=]`/`include=`, `[playlist ids=]`,
+     `[caption id="attachment_N"]`) at post-insert time.
+   - Unit + SQLite-backed integration tests.
 10. **Phase 9** — Full dry-run against your real data, review reports
     together, then a real run against your local destination site, your
     verification, then your own production promotion.
+    🔄 In progress:
+    - first real local run done (reset-destination baseline restore
+      + full migrate);
+    - visual verification via `bin/template-screenshots.php` is
+      underway — it already surfaced real source-side template
+      staleness (see the open item in §13);
+    - the production-finalizing run passes `--migrate-admin-emails`
+      to write `destination.admin_user_email`.
 
 Each phase ships with its own tests and can be run/reviewed
 independently rather than as one big-bang script.
@@ -1114,6 +1190,21 @@ default I'll build if you don't weigh in further:
    `/contact-me/` you already know about, so the canonicalization list
    is complete before Phase 5 — otherwise `site-audit.php` (Phase 2)
    will surface all of them from real data anyway.
+5. **Template staleness — decided: document, don't auto-repair.**
+   Verification already surfaced three distinct failure modes needing
+   three different fixes:
+   - stale `template` option;
+   - rows scoped to an inactive theme;
+   - correctly-scoped rows with stale *content* — the last requires
+     a delete-vs-keep judgment a tool can't make.
+   The diagnostic playbook and the fixes used live in
+   `docs/template-troubleshooting.md`; extend it as new modes appear
+   before considering automation. Remember the merge only uses the
+   MAIN site's `template` value — no subsite sweeps for that option.
+6. **`wp_global_styles` retagging** — `bin/retag-templates.php`
+   deliberately reports dormant rows without touching them.
+   Reviving a dormant theme's global-styles customization under the
+   active theme is a possible follow-up feature; today it's manual.
 
 ## 14. What I will NOT do
 
@@ -1133,6 +1224,7 @@ default I'll build if you don't weigh in further:
 
 ---
 
-**Next step:** Phase 8 (URL rewriting: domain collapsing + redirect
-maps, all 6 formats) — Phases 0–7 are built and verified against the
-real source DB.
+**Next step:** Phase 9 verification — a fresh full migrate now
+includes URL rewriting + the redirect files; verify internal links
+and media URLs on the destination, review `var/reports/redirects.*`,
+then continue the visual screenshot pass.

@@ -112,6 +112,15 @@ final class UserMigrator {
 			'aliased' => array(),
 		);
 
+		// author_mapping targets may be source users migrating in this
+		// same run -- they are not in $destByLogin yet. Every login that
+		// resolves to a destination ID lands in $resolvedByLogin (seeded
+		// with the pre-existing destination users), and unresolved
+		// aliases retry in the post-loop pass.
+		$resolvedByLogin = $destByLogin;
+		$sourceIdByLogin = array();
+		$pendingAliases = array();
+
 		$userIds = array_keys( $rolesByUser );
 		foreach ( array_chunk( $userIds, max( 1, $config->batchSize ) ) as $batch ) {
 			if ( ! $dryRun ) {
@@ -132,6 +141,7 @@ final class UserMigrator {
 					}
 
 					$login = (string) $user['user_login'];
+					$sourceIdByLogin[ $login ] = $userId;
 					$email = strtolower( (string) $user['user_email'] );
 
 					// author_mapping (§7.3): an old login declared an
@@ -139,30 +149,29 @@ final class UserMigrator {
 					// destination target, so every post/comment by the
 					// old account lands on the real user. Target is a
 					// destination user_login, or the token 'admin' for
-					// the configured admin_user_id. An unresolvable
-					// target falls through to normal migration (no data
-					// loss, warned).
+					// the configured admin_user_id. A target that does
+					// not resolve yet is deferred to the post-loop pass
+					// (the target user may migrate later in this run).
 					$aliasTarget = $config->authorMapping[ $login ] ?? null;
 					if ( $aliasTarget !== null ) {
-						$targetId = $aliasTarget === 'admin'
-							? $config->destination->adminUserId
-							: ( $destByLogin[ $aliasTarget ] ?? null );
+						$targetId = $this->resolveAliasTarget( $aliasTarget, $resolvedByLogin, $sourceIdByLogin, $idMap, $config );
 
 						if ( $targetId === null ) {
-							$logger->warning( sprintf( 'author_mapping: target for "%s" (%s) not found on destination -- migrating the account normally.', $login, $aliasTarget ) );
-						} else {
-							$idMap->set( 'user', 0, $userId, $targetId );
-							if ( ! $dryRun ) {
-								$mapTable->record( $destination, 'user', 0, $userId, $targetId );
-							}
-							$report['aliased'][] = sprintf(
-								'"%s" -> %s #%d (author_mapping)',
-								$login,
-								$aliasTarget === 'admin' ? 'admin' : $aliasTarget,
-								$targetId
-							);
+							$pendingAliases[ $userId ] = array( $login, $aliasTarget );
 							continue;
 						}
+
+						$idMap->set( 'user', 0, $userId, $targetId );
+						if ( ! $dryRun ) {
+							$mapTable->record( $destination, 'user', 0, $userId, $targetId );
+						}
+						$report['aliased'][] = sprintf(
+							'"%s" -> %s #%d (author_mapping)',
+							$login,
+							$aliasTarget === 'admin' ? 'admin' : $aliasTarget,
+							$targetId
+						);
+						continue;
 					}
 
 					// Same login AND same email: same person -> link.
@@ -175,6 +184,7 @@ final class UserMigrator {
 						if ( ! $dryRun ) {
 							$mapTable->record( $destination, 'user', 0, $userId, $loginOwner );
 						}
+						$resolvedByLogin[ $login ] = $loginOwner;
 						$report['linked'][] = sprintf( '"%s" -> existing destination user #%d', $login, $loginOwner );
 						continue;
 					}
@@ -209,8 +219,94 @@ final class UserMigrator {
 
 						$idMap->set( 'user', 0, $userId, $newId );
 						$mapTable->record( $destination, 'user', 0, $userId, $newId );
+						$resolvedByLogin[ $login ] = $newId;
 						++$report['migrated'];
 					}
+				}
+
+				if ( ! $dryRun ) {
+					$destination->commit();
+				}
+			} catch ( \Throwable $exception ) {
+				if ( $destination->inTransaction() ) {
+					$destination->rollBack();
+				}
+				throw $exception;
+			}
+		}
+
+		// Deferred author_mapping pass. Targets that migrated in this
+		// run now have destination IDs. Repeat until stable so an alias
+		// pointing at another aliased login still resolves. Anything
+		// left falls back to a normal migrated user (no data loss,
+		// warned).
+		if ( $pendingAliases !== array() ) {
+			if ( ! $dryRun ) {
+				$destination->beginTransaction();
+			}
+			try {
+				for ( $pass = 0; $pass < 3 && $pendingAliases !== array(); ++$pass ) {
+					foreach ( $pendingAliases as $userId => $alias ) {
+						[ $login, $aliasTarget ] = $alias;
+						$targetId = $this->resolveAliasTarget( $aliasTarget, $resolvedByLogin, $sourceIdByLogin, $idMap, $config );
+						if ( $targetId === null ) {
+							// Dry runs set no IdMap entries for migrated
+							// users, so a same-run target cannot resolve.
+							// Report it as resolvable instead of warning.
+							if ( $dryRun && isset( $sourceIdByLogin[ $aliasTarget ] ) ) {
+								unset( $pendingAliases[ $userId ] );
+								$report['aliased'][] = sprintf(
+									'"%s" -> %s (author_mapping; target resolves once it migrates)',
+									$login,
+									$aliasTarget
+								);
+							}
+							continue;
+						}
+						unset( $pendingAliases[ $userId ] );
+						$idMap->set( 'user', 0, $userId, $targetId );
+						if ( ! $dryRun ) {
+							$mapTable->record( $destination, 'user', 0, $userId, $targetId );
+						}
+						$report['aliased'][] = sprintf(
+							'"%s" -> %s #%d (author_mapping, resolved after target migrated)',
+							$login,
+							$aliasTarget === 'admin' ? 'admin' : $aliasTarget,
+							$targetId
+						);
+					}
+				}
+
+				foreach ( $pendingAliases as $userId => $alias ) {
+					[ $login, $aliasTarget ] = $alias;
+					$logger->warning( $this->unresolvedAliasWarning( $login, $aliasTarget, $resolvedByLogin, $config ) );
+
+					$user = $this->fetchUser( $source, $usersTable, $userId );
+					if ( $user === null ) {
+						++$report['skipped'];
+						continue;
+					}
+					if ( $dryRun ) {
+						++$report['migrated'];
+						continue;
+					}
+
+					$newId = $this->insertUser( $destination, $destUsers, $user );
+					$this->copyUserMeta( $source, $destination, $userMetaTable, $destUserMeta, $config, $userId, $newId );
+					$role = $this->roles->highest( array_keys( $rolesByUser[ $userId ] ) );
+					if ( $role !== null ) {
+						$this->writeRole( $destination, $destUserMeta, $config, $newId, $role );
+						$report['roles'][] = sprintf(
+							'"%s" -> %s (roles on sites %s: %s)',
+							$login,
+							$role,
+							implode( ',', array_keys( $sitesByUser[ $userId ] ) ),
+							implode( ',', array_keys( $rolesByUser[ $userId ] ) )
+						);
+					}
+					$idMap->set( 'user', 0, $userId, $newId );
+					$mapTable->record( $destination, 'user', 0, $userId, $newId );
+					++$report['migrated'];
 				}
 
 				if ( ! $dryRun ) {
@@ -236,6 +332,65 @@ final class UserMigrator {
 		);
 
 		return $report;
+	}
+
+	/**
+	 * Resolves an author_mapping target to a destination user ID.
+	 *
+	 * The token 'admin' maps to the configured admin_user_id. Any
+	 * other value is a login: pre-existing destination users and
+	 * users already migrated or linked this run are in
+	 * $resolvedByLogin, and a source login also resolves through its
+	 * IdMap entry, which covers an alias pointing at another aliased
+	 * login.
+	 *
+	 * @param array<string, int> $resolvedByLogin Login -> destination ID.
+	 * @param array<string, int> $sourceIdByLogin Login -> source user ID.
+	 */
+	private function resolveAliasTarget(
+		string $aliasTarget,
+		array $resolvedByLogin,
+		array $sourceIdByLogin,
+		IdMap $idMap,
+		MergeConfig $config
+	): ?int {
+		if ( $aliasTarget === 'admin' ) {
+			return $config->destination->adminUserId;
+		}
+		if ( isset( $resolvedByLogin[ $aliasTarget ] ) ) {
+			return $resolvedByLogin[ $aliasTarget ];
+		}
+		$targetSourceId = $sourceIdByLogin[ $aliasTarget ] ?? null;
+		return $targetSourceId !== null ? $idMap->get( 'user', 0, $targetSourceId ) : null;
+	}
+
+	/**
+	 * Builds the warning for an author_mapping target that resolved
+	 * nowhere, with the two fixes spelled out inline.
+	 *
+	 * @param array<string, int> $resolvedByLogin Login -> destination ID.
+	 */
+	private function unresolvedAliasWarning(
+		string $login,
+		string $aliasTarget,
+		array $resolvedByLogin,
+		MergeConfig $config
+	): string {
+		$hint = sprintf(
+			'author_mapping: target for "%s" (%s) not found on destination -- migrating the account normally.',
+			$login,
+			$aliasTarget
+		);
+		$adminId = $config->destination->adminUserId;
+		if ( $adminId !== null ) {
+			$adminLogin = array_search( $adminId, $resolvedByLogin, true );
+			$hint .= sprintf(
+				' Tip: target "admin" maps to the configured admin_user_id #%d%s, or run bin/harden-admin-id.php --rename-login so the destination login matches.',
+				$adminId,
+				is_string( $adminLogin ) ? sprintf( ' (currently "%s")', $adminLogin ) : ''
+			);
+		}
+		return $hint;
 	}
 
 	/**

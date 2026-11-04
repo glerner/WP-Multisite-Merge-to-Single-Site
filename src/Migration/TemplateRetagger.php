@@ -10,14 +10,20 @@ use MergeMultisite\Db\Connection;
  * Plans and applies a retag of stale wp_template/wp_template_part
  * rows on one site of the SOURCE multisite.
  *
- * A stale row is a template still owned by a dormant theme
- * (post_name "oldtheme//slug", wp_theme term = oldtheme) while the
- * site runs another theme. Pages that resolve to it render nothing.
+ * Resolution looks a row up by post_name = the bare slug ("footer")
+ * plus a wp_theme term matching the template ID's theme half.
+ * "theme//slug" is the template ID format -- it is NOT stored in
+ * post_name by current WordPress. Two shapes are dormant:
+ *   1. post_name holds the whole ID ("oldtheme//slug") -- the early
+ *      block-theme storage format; resolution never matches it.
+ *   2. post_name is a bare slug but its wp_theme term is not the
+ *      active stylesheet, or the term is missing entirely.
  * Retagging the row -- not editing each page -- fixes every page
  * that resolves to that slug at once:
- *   1. post_name "oldtheme//slug" becomes "activetheme//slug".
+ *   1. post_name becomes the bare slug.
  *   2. Its wp_theme term relationship points at the active theme.
- *   3. _wp_page_template meta rows that name the old slug follow.
+ *   3. _wp_page_template meta rows holding the row's old template
+ *      ID ("oldtheme//slug") are rewritten to the new ID.
  *
  * All reads and writes are plain SQL on the source database through
  * Connection -- no wp-cli, so it works from any directory whether
@@ -59,62 +65,106 @@ final class TemplateRetagger {
 	 * @return array{active: string,
 	 *               operations: array<int, array{id: int, postType: string, slug: string,
 	 *                                            oldName: string, newName: string,
+	 *                                            oldTheme: string, oldId: string, newId: string,
 	 *                                            activeExists: bool, metaRefs: int}>,
 	 *               dormantGlobalStyles: array<int, array{id: int, name: string}>}
-	 *         operations: one per stale row. activeExists means an
-	 *         "activetheme//slug" row already exists, so retagging
-	 *         creates a duplicate slug and the caller should force a
-	 *         human decision. dormantGlobalStyles are dormant theme
-	 *         customizations, not page templates -- report only.
+	 *         operations: one per dormant row. activeExists means a
+	 *         live row (bare slug + active theme term) already covers
+	 *         the slug, so retagging creates a duplicate and the
+	 *         caller should force a human decision. dormantGlobalStyles
+	 *         are dormant theme customizations, not page templates
+	 *         -- report only.
 	 */
 	public function plan(): array {
 		$active   = $this->stylesheet();
 		$posts    = $this->source->siteTable( 'posts', $this->blogId );
 		$postMeta = $this->source->siteTable( 'postmeta', $this->blogId );
+		$rels     = $this->source->siteTable( 'term_relationships', $this->blogId );
+		$tax      = $this->source->siteTable( 'term_taxonomy', $this->blogId );
+		$terms    = $this->source->siteTable( 'terms', $this->blogId );
 
+		// Resolution matches post_name = bare slug plus a wp_theme
+		// term for the theme. A row is dormant when its post_name
+		// still carries the old "theme//slug" ID format, or when its
+		// term is not the active stylesheet (or missing).
 		$rows = $this->source->fetchAll(
 			sprintf(
-				'SELECT ID, post_type, post_name FROM %s'
-				. " WHERE post_type IN ('wp_template', 'wp_template_part')"
-				. " AND post_name LIKE '%%//%%' AND post_name NOT LIKE :active"
-				. ' ORDER BY post_type, post_name',
+				'SELECT p.ID, p.post_type, p.post_name,'
+				. ' (SELECT t.name FROM %s r'
+				. ' JOIN %s x ON r.term_taxonomy_id = x.term_taxonomy_id'
+				. ' JOIN %s t ON x.term_id = t.term_id'
+				. " WHERE r.object_id = p.ID AND x.taxonomy = 'wp_theme' LIMIT 1) AS theme"
+				. ' FROM %s p'
+				. " WHERE p.post_type IN ('wp_template', 'wp_template_part')"
+				. " AND p.post_status NOT IN ('trash', 'auto-draft')"
+				. ' ORDER BY p.post_type, p.post_name',
+				$rels,
+				$tax,
+				$terms,
 				$posts
-			),
-			array( 'active' => $active . '//%' )
+			)
 		);
 
 		$operations = array();
 		foreach ( $rows as $row ) {
-			$oldName = (string) $row['post_name'];
-			$slug    = (string) substr( $oldName, strpos( $oldName, '//' ) + 2 );
-			$newName = $active . '//' . $slug;
+			$oldName  = (string) $row['post_name'];
+			$oldTheme = $row['theme'] !== null ? (string) $row['theme'] : '';
+			$prefixed = str_contains( $oldName, '//' );
+
+			if ( ! $prefixed && $oldTheme === $active ) {
+				continue;
+			}
+
+			$slug = $prefixed
+				? (string) substr( $oldName, strpos( $oldName, '//' ) + 2 )
+				: $oldName;
+
+			// A dormant row's template ID is its stored name when it
+			// holds the old format, else "its theme//slug".
+			$oldId = $prefixed
+				? $oldName
+				: ( $oldTheme !== '' ? $oldTheme . '//' . $slug : '' );
 
 			$operations[] = array(
 				'id'           => (int) $row['ID'],
 				'postType'     => (string) $row['post_type'],
 				'slug'         => $slug,
 				'oldName'      => $oldName,
-				'newName'      => $newName,
+				'newName'      => $slug,
+				'oldTheme'     => $oldTheme,
+				'oldId'        => $oldId,
+				'newId'        => $active . '//' . $slug,
 				'activeExists' => (int) $this->source->fetchScalar(
 					sprintf(
-						'SELECT COUNT(*) FROM %s WHERE post_type = :type AND post_name = :name',
-						$posts
+						'SELECT COUNT(*) FROM %s p'
+						. ' JOIN %s r ON r.object_id = p.ID'
+						. ' JOIN %s x ON r.term_taxonomy_id = x.term_taxonomy_id'
+						. ' JOIN %s t ON x.term_id = t.term_id'
+						. ' WHERE p.post_type = :type AND p.post_name = :slug'
+						. " AND x.taxonomy = 'wp_theme' AND t.name = :active",
+						$posts,
+						$rels,
+						$tax,
+						$terms
 					),
 					array(
-						'type' => (string) $row['post_type'],
-						'name' => $newName,
+						'type'   => (string) $row['post_type'],
+						'slug'   => $slug,
+						'active' => $active,
 					)
 				) > 0,
-				'metaRefs'     => (int) $this->source->fetchScalar(
-					sprintf(
-						'SELECT COUNT(*) FROM %s WHERE meta_key = :key AND meta_value = :value',
-						$postMeta
+				'metaRefs'     => $oldId === ''
+					? 0
+					: (int) $this->source->fetchScalar(
+						sprintf(
+							'SELECT COUNT(*) FROM %s WHERE meta_key = :key AND meta_value = :value',
+							$postMeta
+						),
+						array(
+							'key'   => '_wp_page_template',
+							'value' => $oldId,
+						)
 					),
-					array(
-						'key'   => '_wp_page_template',
-						'value' => $oldName,
-					)
-				),
 			);
 		}
 
@@ -143,7 +193,7 @@ final class TemplateRetagger {
 	/**
 	 * Apply a set of plan operations inside one transaction.
 	 *
-	 * @param array<int, array{id: int, oldName: string, newName: string}> $operations
+	 * @param array<int, array{id: int, newName: string, oldId: string, newId: string}> $operations
 	 *        Entries from plan(), optionally filtered by the caller.
 	 *
 	 * @throws \Throwable Re-thrown after rollback.
@@ -211,10 +261,12 @@ final class TemplateRetagger {
 	}
 
 	/**
-	 * Retag one row: rename post_name, move its wp_theme relationship
-	 * to the active term, and rewrite _wp_page_template references.
+	 * Retag one row: normalize post_name to the bare slug, move its
+	 * wp_theme relationship to the active term, and rewrite
+	 * _wp_page_template references from the old template ID to the
+	 * new one.
 	 *
-	 * @param array{id: int, oldName: string, newName: string} $operation
+	 * @param array{id: int, newName: string, oldId: string, newId: string} $operation
 	 */
 	private function retagRow( array $operation, int $termTaxonomyId ): void {
 		$posts         = $this->source->siteTable( 'posts', $this->blogId );
@@ -253,16 +305,18 @@ final class TemplateRetagger {
 			)
 		);
 
-		$this->source->execute(
-			sprintf(
-				'UPDATE %s SET meta_value = :new WHERE meta_key = :key AND meta_value = :old',
-				$postMeta
-			),
-			array(
-				'new' => $operation['newName'],
-				'key' => '_wp_page_template',
-				'old' => $operation['oldName'],
-			)
-		);
+		if ( $operation['oldId'] !== '' ) {
+			$this->source->execute(
+				sprintf(
+					'UPDATE %s SET meta_value = :new WHERE meta_key = :key AND meta_value = :old',
+					$postMeta
+				),
+				array(
+					'new' => $operation['newId'],
+					'key' => '_wp_page_template',
+					'old' => $operation['oldId'],
+				)
+			);
+		}
 	}
 }

@@ -14,7 +14,7 @@ return array(
 
 	/*
 	 * ---------------------------------------------------------------
-	 * Source multisite database.config.sample.php
+	 * Source multisite database.
 	 * ---------------------------------------------------------------
 	 * `table_prefix` is the network's *base* table prefix (e.g. `wp_`
 	 * or `wpRANDOMCHARS_`). Per-site tables are derived from it following
@@ -30,7 +30,7 @@ return array(
 	 *
 	 *   'lando': ask Lando for the database container's current
 	 *   published port -- it changes every time the container is
-	 *   recreated, so a hardcodedconfig.sample.php port goes stale. Options:
+	 *   recreated, so a hardcoded port goes stale. Options:
 	 *       'service'      Lando service name (default "database")
 	 *       'project_path' dir containing .lando.yml (default: found
 	 *                      by walking up from 'uploads_path')
@@ -63,7 +63,7 @@ return array(
 
 	/*
 	 * ---------------------------------------------------------------
-	 * Destination single-site datconfig.sample.phpabase.
+	 * Destination single-site database.
 	 * ---------------------------------------------------------------
 	 */
 	'destination' => array(
@@ -178,16 +178,27 @@ return array(
 	// 'main_site' => 1,
 
 	/*
-	 * Old-author redirection: old user_logins that should NOT be copied
-	 * as accounts -- their posts (and author references) are attributed
-	 * to the mapped destination user instead. The value is a destination
-	 * user_login, or the token 'admin' for the configured
-	 * admin_user_id. Handy when an old admin/editor account is redundant
-	 * with a destination user (e.g. after renaming the destination
-	 * admin's login). Unmapped authors still fall back to admin_user_id.
+	 * Old-author redirection: source user_logins that should NOT be
+	 * copied as accounts. The account is skipped entirely, and every
+	 * post, comment, and other author reference to it is attributed to
+	 * the mapped user instead. This is the answer to "my source admin
+	 * must not become a second account on the destination".
+	 *
+	 * The value is one of:
+	 * - 'admin': the configured admin_user_id. Use this to fold an old
+	 *   admin account's posts onto the hardened destination admin.
+	 * - A destination user_login that already exists.
+	 * - A source user_login that migrates in the same run. The target
+	 *   resolves after it migrates, so order does not matter.
+	 *
+	 * This is author attribution, not login renaming. Renaming the
+	 * destination admin's own user_login is admin_user_login plus
+	 * bin/harden-admin-id.php --rename-login, a separate step.
+	 * Unmapped authors still fall back to admin_user_id.
 	 */
 	// 'author_mapping' => array(
 	// 'old_admin_login' => 'admin',
+	// 'old_admin_login_2' => 'the_author_login',
 	// ),
 
 	/*

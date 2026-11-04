@@ -92,10 +92,12 @@ final class TemplateShotPlan {
 		$stale = array();
 
 		// Classify rows: a wp_template/wp_template_part only renders when
-		// its wp_theme term matches the active stylesheet AND it is
-		// published. Rows tagged with a plugin ("woocommerce/woocommerce")
-		// render only on that plugin's pages; rows tagged with any other
-		// theme are leftovers that render nowhere.
+		// its post_name is the bare slug, its wp_theme term matches the
+		// active stylesheet, AND it is published. A post_name holding the
+		// whole "theme//slug" ID never resolves regardless of term. Rows
+		// tagged with a plugin ("woocommerce/woocommerce") render only on
+		// that plugin's pages; rows tagged with any other theme are
+		// leftovers that render nowhere.
 		$templates = array();
 		$pluginTemplates = array();
 		$parts = array();
@@ -104,7 +106,9 @@ final class TemplateShotPlan {
 			$theme = (string) $row['theme'];
 			$isTemplate = $row['post_type'] === 'wp_template';
 
-			if ( str_contains( $theme, '/' ) ) {
+			if ( str_contains( $slug, '//' ) ) {
+				$stale[ $slug ] = $theme !== '' ? $theme : 'old-format name';
+			} elseif ( str_contains( $theme, '/' ) ) {
 				if ( $isTemplate ) {
 					$pluginTemplates[ $slug ] = $theme;
 				} else {

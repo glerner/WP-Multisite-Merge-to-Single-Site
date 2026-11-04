@@ -26,6 +26,7 @@ Verify everything with: `composer test && composer phpcs && composer phpstan`.
 | `bin/run-wpscan.php`                  | Optional wrapper around external `wpscan` CLI (Ruby gem) for vulnerability checks against a live URL.                                                                                                                                                                                           |
 | `bin/template-screenshots.php`        | Plans and takes per-template screenshots via `shot-scraper` for visual before/after comparison (see `TemplateShotPlan`). `--site=<id>`, `--dry-run`, `--config=`. Writes `shots.yml` + PNGs to `var/reports/template-shots/`. |
 | `bin/retag-templates.php`             | Repairs one SOURCE site: lists stale `wp_template`/`wp_template_part` rows owned by a dormant theme and retags them to the active stylesheet (`--apply`, optional `--only=<slug,...>` filter). Plain SQL on the source DB via `TemplateRetagger` — no WP-CLI needed. Supersedes `bin/retag-templates.sh`. |
+| `bin/inspect-templates.php`           | Read-only template diagnostic: per SOURCE site dumps stylesheet/`template` options vs the header-resolved parent, every `wp_template`/`wp_template_part` row's name + `wp_theme` term + content preview + `wp:pattern`/`wp:template-part` refs, flagging OLD-FORMAT / STALE-TERM / NO-TERM rows and option mismatches. `--site=<id>`, `--config=`. Lists issue-free sites at the end and points to `docs/template-troubleshooting.md`. |
 | `bin/bootstrap.php`                   | Not an entry point. Required first by every `bin/*.php`: loads the Composer autoloader and points PHP's error channel at `var/logs/php-errors.log` (all severities, stack traces untruncated, still echoed to STDERR).                                                                                |
 
 ## Configuration (`config/`)
@@ -125,6 +126,14 @@ Checks in `src/Audit/Checks/`:
 - `TermCaseCollisionCheck` — previews `TermMergeResolver`.
 - `TemplateSlugCollisionCheck` — same-slug wp_template/wp_template_part
   across sites; `main_site` wins.
+- `ThemeResolutionCheck` — per-site theme health via
+  `TemplateContextCollector`. `.option-mismatch` warning when the
+  `template` option disagrees with the header-resolved parent
+  (the split-resolution trap); `.dormant-rows` info listing
+  unresolvable template rows (old `theme//slug` post_name format, or
+  bare name tagged to an inactive/missing theme);
+  `.classic-theme` info when the stylesheet ships no block templates.
+  Every finding references `docs/template-troubleshooting.md`.
 - `DivergentSiteOptionCheck` — autoloaded options that differ across
   sites.
   - Markdown shows 50; the uncapped option/value/site map rides the
@@ -205,6 +214,10 @@ security, backups, page builders).
   `author_mapping` aliases (old login → destination login or the
   `'admin'` token; the account isn't copied, its posts land on the
   target via the IdMap).
+  - Alias targets may be source users migrating in the same run: an
+    unresolved target is deferred to a post-loop pass that retries
+    after every user is mapped, then falls back to normal migration
+    with a warning.
 - `PluginInventory` — installed slugs from `wp-content/plugins/` on disk +
   per-site/network `active_plugins` (serialized options; `wp_sitemeta` for
   network-active).
@@ -336,50 +349,98 @@ security, backups, page builders).
 - `ContactPageCanonicalizer` — shared "contact" slug detection
   (`isContactLike()`/`candidateClause()`) + variant→`/contact/` mapping
   (`isVariant()`/`canonicalPath()`); used by `ContactPageDiscoveryCheck`.
+- `RedirectMap` — builds the old-permalink => new-permalink map for
+  every migrated post.
+  - Old URLs come from source hierarchy (PostHierarchyResolver).
+  - New URLs come from destination rows + IdMap, so contact
+    canonicalization and `-2` dedupes are reflected exactly.
+  - Produces the exported `entries` plus the `host|path => new_url`
+    and `?p=` lookup maps Phase 8 consumes.
+- `UrlRewriter` — pure string rewriter for one text value.
+  - Matches `http(s)://` and JSON-escaped `http(s):\/\/` tokens.
+  - Resolution order: redirect-map hit → `?p=`/`page_id`/
+    `attachment_id` query remap → uploads-path transform (modern
+    `sites/{id}`, bare main-site, legacy `blogs.dir`/`files/`, with
+    the old→new file rename map) → domain-collapse fallback.
+  - Emits the destination scheme, so `http://` source links upgrade
+    to `https://`. Foreign hosts return untouched.
+  - Per-run replacement counters in `stats`.
+- `UrlRewriteMigrator` — Phase 8 (runs last).
+  - Builds the redirect + media maps (media renames reconstructed by
+    diffing source vs. destination attachment meta).
+  - LIKE-scans destination posts/postmeta/options rows for source
+    domains and rewrites in place.
+  - SerializedDataRewriter keeps serialized byte lengths valid.
+  - Writes the 6 redirect files via RedirectMapBuilder when
+    `generate_redirect_files` is on.
+  - Resumable by nature: rewritten rows no longer match the domain
+    filter, so an interrupted run re-scans and finishes what is left.
 - `RedirectMapBuilder` — pure redirect-map formatters for all 6 exports
   (JSON, Markdown, Redirection CSV, Yoast CSV, .htaccess, nginx.conf) +
   `writeAll()`.
 - `BlockAttributeRewriter` — rewrites `<!-- wp:name {json} -->` block
   attributes (default `ref`) via `IdMap` for PostMigrator/MenuMigrator.
+- `ShortcodeIdRewriter` — remaps attachment IDs inside whitelisted
+  core shortcodes only: `[gallery ids=]`/`include=`, `[playlist ids=]`
+  (comma lists), `[caption id="attachment_N"]`.
+  - Same `($content, $blogId, $idMap)` contract as the block rewriter.
+  - Applied by PostMigrator after media runs, so mappings exist.
+  - `stats` counts remapped/unmapped IDs; unmapped IDs are left in
+    place and surface as a post-migration warning.
 - `GuidGenerator` — destination post GUIDs: `?p={id}` for posts, uploads
   URL for attachments.
 - `TermMergeResolver` + `TermMergeGroup` — pure, DB-free case-collision
   merge decisions (shared by the audit check and the future TermMigrator).
 - `SitesPhpExporter` — Site list → paste-ready `sites.php` source
   (deleted sites included, marked `include=false` + `deleted=true`).
+  Emits phpcs-clean tab-indented multi-line arrays, so generated
+  output lints clean when used as config/sites.php directly.
 - `Destination/AdminIdRenumberer` — SQL to move the admin off user ID 1.
-- `Destination/AdminAccountUpdater` — validates a configured
-  `admin_user_login` and UPDATEs `user_login` + `user_nicename` directly
-  (WordPress refuses login changes through wp-admin/WP-CLI, but
-  posts/comments key on ID); also `setEmail()` for the
-  `admin_user_email` finalize step.
+- `Destination/AdminAccountUpdater` — destination admin identity:
+  - validates the configured `admin_user_login`;
+  - UPDATEs `user_login` + `user_nicename` directly (WordPress
+    refuses login changes through wp-admin/WP-CLI);
+  - `setEmail()` for the `admin_user_email` finalize step.
 - `Destination/DestinationReset` — baseline snapshot/restore for the
-  destination DB: prefix-filtered table listing (MySQL `SHOW TABLES`,
-  SQLite `sqlite_master`), prefixed-table drop (FK checks off), and
-  `mysqldump`/`mysql` command builders (host+port or socket; password
-  via `MYSQL_PWD`, never `--password` on the command line).
+  destination DB:
+  - prefix-filtered table listing (MySQL `SHOW TABLES`, SQLite
+    `sqlite_master`);
+  - prefixed-table drop (FK checks off);
+  - `mysqldump`/`mysql` command builders (host+port or socket;
+    password via `MYSQL_PWD`, never `--password` on the command line).
 - `TemplateInventory` — wp_template/wp_template_part rows per site, each
   with its `wp_theme` term (active stylesheet, stale theme, or
   "plugin/file") and post_content.
 - `TemplateContext` + `TemplateContextCollector` — per-site template
-  environment (stylesheet/parent, show_on_front, front/posts page,
-  child+parent theme template slugs, part→template usage map,
-  slug→URL map); the collector reads options/posts and theme files.
+  environment; the collector reads options/posts and theme files:
+  - stylesheet/parent, show_on_front, front/posts page;
+  - child+parent theme template slugs;
+  - part→template usage map, slug→URL map.
   Parent theme comes from the child theme's `Template:` style.css
   header, not the `template` option (which can be stale after a
   manual theme switch — the raw option is kept on the context so
   the bin scripts can warn on mismatch).
 - `TemplateShotPlan` — pure shot planner for `bin/template-screenshots.php`;
   shoots only templates/parts that actually render on a reachable page.
-- `TemplateRetagger` — plans and applies retagging of stale
-  `wp_template`/`wp_template_part` rows (post_name, wp_theme term
-  relationship, `_wp_page_template` refs) to the active stylesheet
-  on one source site, behind `bin/retag-templates.php`.
+- `TemplateRetagger` — plans and applies retagging of dormant
+  `wp_template`/`wp_template_part` rows to the active stylesheet on
+  one source site, behind `bin/retag-templates.php`. Retags
+  `post_name`, the `wp_theme` term relationship, and
+  `_wp_page_template` refs.
+  - `theme//slug` is the template *ID* format, not the `post_name`
+    format: resolution matches `post_name = bare slug` + `wp_theme`
+    term = theme. Two dormant shapes are detected: `post_name` still
+    holding the whole `oldtheme//slug` ID (early-FSE storage), and a
+    bare `post_name` whose `wp_theme` term is not the active
+    stylesheet (or missing). Retagging normalizes `post_name` to the
+    bare slug and points the term at the active theme; rows that are
+    already live (bare + active term) are never touched.
 - `PageTemplateResolver` — per-post template resolution
   (`_wp_page_template` or hierarchy) + status for the audit's
-  `template`/`template_status` columns; sites whose effective theme
-  has no `templates/index.html` (child or parent) are labeled
-  `classic theme`/`classic-theme` instead of guessing.
+  `template`/`template_status` columns.
+  Sites whose effective theme has no `templates/index.html` (child
+  or parent) are labeled `classic theme`/`classic-theme` instead of
+  guessing.
 - `TemplatePartRefs` — parses `wp:template-part` slug refs out of block
   markup (DB rows and theme .html files).
 
@@ -437,7 +498,9 @@ security, backups, page builders).
 
 `CliArguments` (`--key=value`/`--key value`/`--flag` parsing), `Logger`
 (STDOUT/STDERR + `var/logs/`), `FileHasher`/`FileFingerprint` (size+hash
-media dedup).
+media dedup), `CliUsage` (per-entry-point `Usage:` line every run +
+full docblock on `--help`, parsed from the file's own docblock so the
+text never drifts).
 
 ## Tests
 

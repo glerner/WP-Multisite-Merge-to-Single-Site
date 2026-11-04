@@ -8,7 +8,12 @@
  *   php bin/reset-destination.php --snapshot [--file=<path>] [--config=<dir>] [--help]
  *       Dump every {prefix}* destination table to the baseline file.
  *       Run this ONCE while the destination is in the documented
- *       starting state (fresh WP install + harden-admin-id).
+ *       starting state (fresh WP install + harden-admin-id). The
+ *       snapshot is written read-only so a later --snapshot or shell
+ *       redirect cannot silently overwrite it -- delete it by hand
+ *       first if you really mean to replace the baseline.
+ *       Also read-only so emptying the $config->destination->state folder
+ *       will not accidentally overwrite the baseline.
  *
  *   php bin/reset-destination.php [--file=<path>] [--yes] [--config=<dir>]
  *       Drop every {prefix}* table and re-import the baseline file --
@@ -88,6 +93,13 @@ if ( $args->has( 'snapshot' ) ) {
 		$logger->warning( sprintf( 'Table %s exists: this snapshot contains migrated state. Restoring it makes migrate.php skip already-mapped rows -- only snapshot a clean destination unless that is intended.', $mapTable ) );
 	}
 
+	// A previous snapshot is made read-only on purpose: refuse to
+	// replace it silently. Deleting it is the deliberate act.
+	if ( is_file( $baselineFile ) && ! is_writable( $baselineFile ) ) {
+		$logger->error( sprintf( 'Baseline file exists and is read-only: %s -- delete it by hand first if you really mean to replace the baseline.', $baselineFile ) );
+		exit( 1 );
+	}
+
 	$command = $reset->dumpCommand( $config->destination, $tables, $baselineFile );
 	exec( $command, $output, $exitCode );
 
@@ -96,7 +108,9 @@ if ( $args->has( 'snapshot' ) ) {
 		exit( 1 );
 	}
 
-	$logger->info( sprintf( 'Snapshot written: %s (%d tables, %s bytes).', $baselineFile, count( $tables ), number_format( (float) filesize( $baselineFile ), 0 ) ) );
+	chmod( $baselineFile, 0444 );
+
+	$logger->info( sprintf( 'Snapshot written read-only: %s (%d tables, %s bytes).', $baselineFile, count( $tables ), number_format( (float) filesize( $baselineFile ), 0 ) ) );
 	exit( 0 );
 }
 

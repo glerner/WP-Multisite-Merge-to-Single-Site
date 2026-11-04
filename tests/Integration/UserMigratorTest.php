@@ -166,6 +166,31 @@ final class UserMigratorTest extends SqliteTestCase {
 		self::assertSame( 900, $this->idMap->get( 'user', 0, 1 ) );
 	}
 
+	public function testAuthorMappingToSourceUserMigratingInSameRun(): void {
+		$this->seedSourceUsers();
+		$this->seedSourceCapabilities(
+			array(
+			1 => 'administrator',
+			2 => 'author',
+			)
+		);
+
+		// 'alice' (the admin) maps onto 'bob' (the author). bob is not a
+		// pre-existing destination user: he migrates in this same run,
+		// so the alias resolves in the post-loop pass.
+		$report = $this->runMigrate(
+			configOverrides: array( 'author_mapping' => array( 'alice' => 'bob' ) )
+		);
+
+		self::assertSame( 1, $report['migrated'] ); // bob only.
+		self::assertCount( 1, $report['aliased'] );
+		$bobNewId = $this->idMap->get( 'user', 0, 2 );
+		self::assertNotNull( $bobNewId );
+		self::assertSame( $bobNewId, $this->idMap->get( 'user', 0, 1 ) );
+		// Only bob was inserted -- alice was not copied as a second admin.
+		self::assertSame( 1, (int) $this->destination->fetchScalar( "SELECT COUNT(*) FROM {$this->destination->networkTable( 'users' )}" ) );
+	}
+
 	public function testAuthorMappingWithMissingTargetMigratesNormally(): void {
 		$this->seedSourceUsers();
 		$this->seedSourceCapabilities( array( 1 => 'editor' ) );

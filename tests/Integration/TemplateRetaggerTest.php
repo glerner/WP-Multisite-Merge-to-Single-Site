@@ -26,9 +26,12 @@ final class TemplateRetaggerTest extends SqliteTestCase {
 
 	/**
 	 * Seed blog 20: stylesheet "active-theme", one stale template, one
-	 * stale part, one already-active row, dormant global styles.
+	 * stale part, one live bare-named active row, dormant global
+	 * styles.
 	 *
-	 * @return array{0: Connection, 1: array{staleTemplateId: int, stalePartId: int, staleTtId: int}}
+	 * @return array{0: Connection, 1: array{staleTemplateId: int, stalePartId: int,
+	 *                                          livePageId: int, staleTtId: int,
+	 *                                          activeTtId: int}}
 	 */
 	private function seed(): array {
 		$pdo    = $this->newSqlitePdo( 'wp_', array( self::BLOG_ID ) );
@@ -48,22 +51,8 @@ final class TemplateRetaggerTest extends SqliteTestCase {
 			)
 		);
 
-		$staleTermId = WpTestSchema::insertTerm(
-			$pdo,
-			'wp_20_terms',
-			array(
-				'name' => 'old-theme',
-				'slug' => 'old-theme',
-			)
-		);
-		$staleTtId   = WpTestSchema::insertTermTaxonomy(
-			$pdo,
-			'wp_20_term_taxonomy',
-			array(
-				'term_id'  => $staleTermId,
-				'taxonomy' => 'wp_theme',
-			)
-		);
+		$activeTtId = $this->insertThemeTerm( $pdo, 'active-theme' );
+		$staleTtId  = $this->insertThemeTerm( $pdo, 'old-theme' );
 
 		$staleTemplateId = WpTestSchema::insertPost(
 			$pdo,
@@ -99,14 +88,23 @@ final class TemplateRetaggerTest extends SqliteTestCase {
 			)
 		);
 
-		// An active-theme "page" already exists, so retagging the stale
-		// one would produce a duplicate slug -> CONFIRMED PRESENT.
-		WpTestSchema::insertPost(
+		// A live "page" row (bare post_name + active wp_theme term)
+		// already exists, so retagging the stale one would produce a
+		// duplicate slug -> CONFIRMED PRESENT.
+		$livePageId = WpTestSchema::insertPost(
 			$pdo,
 			$posts,
 			array(
 				'post_type' => 'wp_template',
-				'post_name' => 'active-theme//page',
+				'post_name' => 'page',
+			)
+		);
+		WpTestSchema::insertTermRelationship(
+			$pdo,
+			$rels,
+			array(
+				'object_id'        => $livePageId,
+				'term_taxonomy_id' => $activeTtId,
 			)
 		);
 
@@ -149,7 +147,9 @@ final class TemplateRetaggerTest extends SqliteTestCase {
 			array(
 				'staleTemplateId' => $staleTemplateId,
 				'stalePartId'     => $stalePartId,
+				'livePageId'      => $livePageId,
 				'staleTtId'       => $staleTtId,
+				'activeTtId'      => $activeTtId,
 			),
 		);
 	}
@@ -166,18 +166,115 @@ final class TemplateRetaggerTest extends SqliteTestCase {
 		$pageOp = $byName['old-theme//page'];
 		self::assertSame( $ids['staleTemplateId'], $pageOp['id'] );
 		self::assertSame( 'page', $pageOp['slug'] );
-		self::assertSame( 'active-theme//page', $pageOp['newName'] );
+		self::assertSame( 'page', $pageOp['newName'] );
+		self::assertSame( 'old-theme', $pageOp['oldTheme'] );
+		self::assertSame( 'old-theme//page', $pageOp['oldId'] );
+		self::assertSame( 'active-theme//page', $pageOp['newId'] );
 		self::assertTrue( $pageOp['activeExists'] );
 		self::assertSame( 1, $pageOp['metaRefs'] );
 
 		$headerOp = $byName['old-theme//header'];
 		self::assertSame( $ids['stalePartId'], $headerOp['id'] );
-		self::assertSame( 'active-theme//header', $headerOp['newName'] );
+		self::assertSame( 'header', $headerOp['newName'] );
 		self::assertFalse( $headerOp['activeExists'] );
 		self::assertSame( 0, $headerOp['metaRefs'] );
 
 		self::assertCount( 1, $plan['dormantGlobalStyles'] );
 		self::assertSame( 'wp-global-styles-old-theme', $plan['dormantGlobalStyles'][0]['name'] );
+	}
+
+	public function testPlanRetagsBareRowsByTermAndSkipsLiveRows(): void {
+		[ $source, $ids ] = $this->seed();
+
+		// Bare post_name + dormant term is dormant: resolution only
+		// matches rows tagged to the active stylesheet.
+		$bareId = WpTestSchema::insertPost(
+			$source->pdo(),
+			'wp_20_posts',
+			array(
+				'post_type' => 'wp_template_part',
+				'post_name' => 'footer',
+			)
+		);
+		WpTestSchema::insertTermRelationship(
+			$source->pdo(),
+			'wp_20_term_relationships',
+			array(
+				'object_id'        => $bareId,
+				'term_taxonomy_id' => $ids['staleTtId'],
+			)
+		);
+
+		// Bare post_name + active term is LIVE -- must not be touched.
+		$liveFooterId = WpTestSchema::insertPost(
+			$source->pdo(),
+			'wp_20_posts',
+			array(
+				'post_type' => 'wp_template_part',
+				'post_name' => 'header-banner',
+			)
+		);
+		WpTestSchema::insertTermRelationship(
+			$source->pdo(),
+			'wp_20_term_relationships',
+			array(
+				'object_id'        => $liveFooterId,
+				'term_taxonomy_id' => $ids['activeTtId'],
+			)
+		);
+
+		// Bare post_name + no term at all is dormant too.
+		WpTestSchema::insertPost(
+			$source->pdo(),
+			'wp_20_posts',
+			array(
+				'post_type' => 'wp_template_part',
+				'post_name' => 'orphan',
+			)
+		);
+
+		$plan = ( new TemplateRetagger( $source, self::BLOG_ID ) )->plan();
+
+		$byName = array_column( $plan['operations'], null, 'oldName' );
+
+		// post_name is already the bare slug -- the retag only moves
+		// the wp_theme term, so newName equals oldName.
+		self::assertArrayHasKey( 'footer', $byName );
+		self::assertSame( 'footer', $byName['footer']['slug'] );
+		self::assertSame( 'footer', $byName['footer']['newName'] );
+		self::assertSame( 'old-theme', $byName['footer']['oldTheme'] );
+		self::assertSame( 'old-theme//footer', $byName['footer']['oldId'] );
+
+		self::assertArrayHasKey( 'orphan', $byName );
+		self::assertSame( '', $byName['orphan']['oldTheme'] );
+		self::assertSame( '', $byName['orphan']['oldId'] );
+		self::assertSame( 0, $byName['orphan']['metaRefs'] );
+
+		self::assertArrayNotHasKey( 'header-banner', $byName );
+	}
+
+	/**
+	 * Inserts a wp_theme term plus its term_taxonomy row, returning
+	 * the term_taxonomy_id for relationships.
+	 */
+	private function insertThemeTerm( \PDO $pdo, string $theme ): int {
+		$termId = WpTestSchema::insertTerm(
+			$pdo,
+			'wp_20_terms',
+			array(
+				'name' => $theme,
+				'slug' => $theme,
+			)
+		);
+
+		return WpTestSchema::insertTermTaxonomy(
+			$pdo,
+			'wp_20_term_taxonomy',
+			array(
+				'term_id'  => $termId,
+				'taxonomy' => 'wp_theme',
+			)
+		);
 	}
 
 	public function testApplyRenamesRetagsAndRewritesMeta(): void {
@@ -190,16 +287,16 @@ final class TemplateRetaggerTest extends SqliteTestCase {
 			"SELECT ID, post_name FROM wp_20_posts WHERE post_type IN ('wp_template','wp_template_part') ORDER BY ID"
 		);
 		self::assertSame(
-			array( 'active-theme//page', 'active-theme//header', 'active-theme//page' ),
+			array( 'page', 'header', 'page' ),
 			array_column( $renamed, 'post_name' )
 		);
 
-		// The active wp_theme term was created on demand and is now the
-		// only theme relationship on both retagged rows.
+		// Every template row now relates only to the active wp_theme
+		// term, the live row's pre-existing relationship included.
 		$activeTtId = (int) $source->fetchScalar(
 			"SELECT tt.term_taxonomy_id FROM wp_20_term_taxonomy tt JOIN wp_20_terms t ON t.term_id = tt.term_id WHERE tt.taxonomy = 'wp_theme' AND t.name = 'active-theme'"
 		);
-		self::assertGreaterThan( 0, $activeTtId );
+		self::assertSame( $ids['activeTtId'], $activeTtId );
 
 		$rels = $source->fetchAll(
 			'SELECT object_id, term_taxonomy_id FROM wp_20_term_relationships ORDER BY object_id'
@@ -212,6 +309,10 @@ final class TemplateRetaggerTest extends SqliteTestCase {
 				),
 				array(
 					'object_id'        => $ids['stalePartId'],
+					'term_taxonomy_id' => $activeTtId,
+				),
+				array(
+					'object_id'        => $ids['livePageId'],
 					'term_taxonomy_id' => $activeTtId,
 				),
 			),

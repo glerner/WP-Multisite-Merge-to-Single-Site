@@ -74,6 +74,8 @@ use MergeMultisite\Support\Logger;
  *     thumbnails_unmapped: int,
  *     slug_renames: array<int, array{blog_id: int, post_id: int, post_type: string, old_slug: string, new_slug: string}>,
  *     contact_canonicalized: array<int, array{blog_id: int, post_id: int, old_slug: string, new_slug: string}>,
+ *     shortcode_ids_remapped: int,
+ *     shortcode_ids_unmapped: int,
  *     trash_skipped: int,
  *     future_posts: array<int, array{blog_id: int, post_id: int, title: string, date_gmt: string}>,
  *     warnings: array<int, string>,
@@ -116,6 +118,7 @@ final class PostMigrator {
 
 	public function __construct(
 		private readonly ?BlockAttributeRewriter $blockRewriter = null,
+		private readonly ?ShortcodeIdRewriter $shortcodeRewriter = null,
 	) {
 	}
 
@@ -139,6 +142,7 @@ final class PostMigrator {
 		Logger $logger
 	): array {
 		$blockRewriter = $this->blockRewriter ?? new BlockAttributeRewriter();
+		$shortcodeRewriter = $this->shortcodeRewriter ?? new ShortcodeIdRewriter();
 
 		$destPostsTable = $destination->siteTable( 'posts', 1 );
 		$destPostMetaTable = $destination->siteTable( 'postmeta', 1 );
@@ -228,6 +232,7 @@ final class PostMigrator {
 						$content = (string) $row['post_content'];
 						if ( $content !== '' ) {
 							$content = $blockRewriter->rewrite( $content, $blogId, $idMap, self::BLOCK_REF_ATTRIBUTES );
+							$content = $shortcodeRewriter->rewrite( $content, $blogId, $idMap );
 						}
 
 						try {
@@ -278,6 +283,12 @@ final class PostMigrator {
 			// term counts now that every post of this site is mapped.
 			$this->fixParents( $source, $destination, $destPostsTable, $blogId, $parentFixups, $idMap, $dryRun, $report, $warnings, $logger );
 			$this->refreshTermCounts( $destination, $destTaxonomyTable, $destRelationshipsTable, $dryRun );
+		}
+
+		$report['shortcode_ids_remapped'] = $shortcodeRewriter->stats['remapped'];
+		$report['shortcode_ids_unmapped'] = $shortcodeRewriter->stats['unmapped'];
+		if ( $shortcodeRewriter->stats['unmapped'] > 0 ) {
+			$this->warn( $warnings, $logger, sprintf( '%d attachment ID(s) in gallery/playlist/caption shortcodes had no mapping and were left unchanged.', $shortcodeRewriter->stats['unmapped'] ) );
 		}
 
 		$report['warnings'] = $warnings;

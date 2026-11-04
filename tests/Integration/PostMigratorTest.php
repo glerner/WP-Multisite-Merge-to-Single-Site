@@ -153,15 +153,21 @@ final class PostMigratorTest extends SqliteTestCase {
 	public function testRemapsThumbnailsAndBlockAttributeReferences(): void {
 		$this->seedSiteOnePosts();
 
-		$this->runMigrate( dryRun: false );
+		$report = $this->runMigrate( dryRun: false );
 
 		$bySlug = $this->destinationPostsBySlug();
 
 		// _thumbnail_id 501 (source attachment) -> 900 (destination).
 		self::assertSame( '900', $this->postMetaValue( (int) $bySlug['hello-world']['ID'], '_thumbnail_id' ) );
 
-		// wp:image {"id":501} in post_content -> 900.
-		self::assertSame( '<!-- wp:image {"id":900} /-->', $bySlug['about']['post_content'] );
+		// wp:image {"id":501} in post_content -> 900, and the
+		// whitelisted shortcode attachment IDs remap the same way.
+		self::assertSame(
+			'<!-- wp:image {"id":900} /-->[gallery ids="900"][caption id="attachment_900"]x[/caption]',
+			$bySlug['about']['post_content']
+		);
+		self::assertSame( 2, $report['shortcode_ids_remapped'] );
+		self::assertSame( 0, $report['shortcode_ids_unmapped'] );
 	}
 
 	public function testParentFixupResolvesAcrossBatches(): void {
@@ -377,7 +383,7 @@ final class PostMigratorTest extends SqliteTestCase {
 				'post_name' => 'about',
 				'post_type' => 'page',
 				'post_author' => 1,
-				'post_content' => '<!-- wp:image {"id":501} /-->',
+				'post_content' => '<!-- wp:image {"id":501} /-->[gallery ids="501"][caption id="attachment_501"]x[/caption]',
 			)
 		);
 		WpTestSchema::insertPost(

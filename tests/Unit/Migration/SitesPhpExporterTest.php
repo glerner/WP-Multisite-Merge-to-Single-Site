@@ -23,11 +23,11 @@ final class SitesPhpExporterTest extends TestCase {
 		);
 
 		self::assertStringContainsString(
-			"array( 'blog_id' => 1, 'domain' => 'lc.lndo.site', 'include' => true, 'category_name' => 'WP Website Mastery' ),",
+			"\tarray(\n\t\t'blog_id' => 1,\n\t\t'domain' => 'lc.lndo.site',\n\t\t'include' => true,\n\t\t'category_name' => 'WP Website Mastery',\n\t),",
 			$php
 		);
 		self::assertStringContainsString(
-			"array( 'blog_id' => 35, 'domain' => 'molten-salt-reactor.lc.lndo.site', 'include' => false, 'category_name' => 'Molten Salt Reactors' ),",
+			"\tarray(\n\t\t'blog_id' => 35,\n\t\t'domain' => 'molten-salt-reactor.lc.lndo.site',\n\t\t'include' => false,\n\t\t'category_name' => 'Molten Salt Reactors',\n\t),",
 			$php
 		);
 	}
@@ -37,14 +37,14 @@ final class SitesPhpExporterTest extends TestCase {
 
 		$php = $exporter->export(
 			array(
-			new Site( 26, 'gljob.lernerconsulting.info', '/', '', true, false ),
+			new Site( 26, 'joblistings.somecompany.info', '/', '', true, false ),
 			)
 		);
 
 		// Deleted sites stay visible for review: include=false plus a
 		// 'deleted' documentation key SiteConfig ignores.
 		self::assertStringContainsString(
-			"array( 'blog_id' => 26, 'domain' => 'gljob.lernerconsulting.info', 'include' => false, 'deleted' => true, 'category_name' => NULL ),",
+			"\tarray(\n\t\t'blog_id' => 26,\n\t\t'domain' => 'joblistings.somecompany.info',\n\t\t'include' => false,\n\t\t'deleted' => true,\n\t\t'category_name' => null,\n\t),",
 			$php
 		);
 	}
@@ -87,17 +87,18 @@ final class SitesPhpExporterTest extends TestCase {
 		$entries = $exporter->exportEntries(
 			array(
 			new Site( 1, 'lc.lndo.site', '/', 'WP Website Mastery', false, true, 'WP Website Mastery' ),
-			new Site( 56, 'hhtest.lernerconsulting.info', '/', 'HH Test', true, false ),
+			new Site( 56, 'hhtest.somecompany.info', '/', 'HH Test', true, false ),
 			)
 		);
 
-		// One array(...) line per site (deleted ones included, marked
-		// include=false + deleted=true), no <?php header, no return
-		// wrapper -- exactly what --list-sites prints.
+		// One multi-line array(...) block per site (deleted ones
+		// included, marked include=false + deleted=true), tab-indented
+		// for phpcs-clean pasting inside `return array(` -- no <?php
+		// header, no wrapper, exactly what --list-sites prints.
 		self::assertSame(
 			array(
-			"array( 'blog_id' => 1, 'domain' => 'lc.lndo.site', 'include' => true, 'category_name' => 'WP Website Mastery' )",
-			"array( 'blog_id' => 56, 'domain' => 'hhtest.lernerconsulting.info', 'include' => false, 'deleted' => true, 'category_name' => NULL )",
+			"\tarray(\n\t\t'blog_id' => 1,\n\t\t'domain' => 'lc.lndo.site',\n\t\t'include' => true,\n\t\t'category_name' => 'WP Website Mastery',\n\t)",
+			"\tarray(\n\t\t'blog_id' => 56,\n\t\t'domain' => 'hhtest.somecompany.info',\n\t\t'include' => false,\n\t\t'deleted' => true,\n\t\t'category_name' => null,\n\t)",
 			),
 			$entries
 		);

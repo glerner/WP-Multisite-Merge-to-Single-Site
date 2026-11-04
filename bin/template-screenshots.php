@@ -94,9 +94,14 @@ foreach ( $sites as $site ) {
 	if ( $context->templateOption !== ''
 		&& $context->templateOption !== $context->stylesheet
 		&& $context->templateOption !== $context->parentStylesheet ) {
+		// WP splits resolution: the wp_theme object and pattern
+		// registry follow the child theme's declared Template: header,
+		// but block template-part file lookup falls back to the
+		// `template` option. A mismatch renders part files from the
+		// option's theme with patterns that never registered.
 		$logger->warning(
 			sprintf(
-				'Site %d `template` option mismatch: option="%s" but the active theme header resolves parent="%s" -- the theme header wins.',
+				'Site %d `template` option mismatch: option="%s" but the active theme header declares parent="%s" -- part files resolve via the option, patterns via the header, so pattern-based parts can render empty.',
 				$site->blogId,
 				$context->templateOption,
 				$context->parentStylesheet ?? 'none'
@@ -129,7 +134,7 @@ if ( ! is_dir( $outputDir ) ) {
 
 $yamlPath = $outputDir . '/shots.yml';
 file_put_contents( $yamlPath, $plan->toYaml( $entries ) );
-$logger->info( sprintf( 'Wrote %d shot(s) to %s', count( $entries ), $yamlPath ) );
+$logger->info( sprintf( 'Wrote shot plan (%d shot(s)) to %s -- no screenshots taken yet.', count( $entries ), $yamlPath ) );
 
 if ( $totalSkipped !== array() ) {
 	$logger->info( 'Skipped (no shot planned):' . "\n  - " . implode( "\n  - ", $totalSkipped ) );
@@ -150,8 +155,13 @@ if ( $shotScraper === '' ) {
 
 // One shot-scraper call per entry: a missing element (e.g. a classic
 // theme with no <header> tag) fails only that shot, not the batch.
+// Each call takes seconds (settle wait + font load + stability), so
+// log progress per shot -- the run otherwise looks hung.
 $failures = array();
-foreach ( $entries as $entry ) {
+$startedAt = microtime( true );
+$logger->info( sprintf( 'Taking %d screenshot(s) with shot-scraper (one call each).', count( $entries ) ) );
+foreach ( $entries as $index => $entry ) {
+	$logger->info( sprintf( '[%d/%d] %s', $index + 1, count( $entries ), $entry['output'] ) );
 	$cmd = 'shot-scraper ' . escapeshellarg( $entry['url'] )
 		. ' -o ' . escapeshellarg( $entry['output'] )
 		. ' --retina'
@@ -184,7 +194,8 @@ foreach ( $entries as $entry ) {
 	$output = array();
 }
 
-$logger->info( sprintf( 'Done: %d of %d screenshot(s) written to %s', count( $entries ) - count( $failures ), count( $entries ), $outputDir ) );
+$elapsed = (int) round( microtime( true ) - $startedAt );
+$logger->info( sprintf( 'Done: %d of %d screenshot(s) written to %s in %d s.', count( $entries ) - count( $failures ), count( $entries ), $outputDir, $elapsed ) );
 
 if ( $failures !== array() ) {
 	exit( 1 );

@@ -47,7 +47,7 @@ final class SitesPhpExporter {
 		);
 
 		foreach ( $this->exportEntries( $sites ) as $entry ) {
-			$lines[] = '    ' . $entry . ',';
+			$lines[] = $entry . ',';
 		}
 
 		$lines[] = ');';
@@ -57,8 +57,10 @@ final class SitesPhpExporter {
 	}
 
 	/**
-	 * One paste-ready `array( ... )` entry per site -- the same lines
-	 * that make up the body of export(). Deleted sites are included,
+	 * One paste-ready multi-line `array( ... )` entry per site -- the
+	 * same blocks that make up the body of export(), tab-indented and
+	 * keyed one field per line so the output is phpcs-clean for
+	 * direct use as config/sites.php. Deleted sites are included,
 	 * marked 'include' => false + 'deleted' => true (a documentation
 	 * key SiteConfig ignores), so nothing in the network is hidden
 	 * from review.
@@ -99,9 +101,11 @@ final class SitesPhpExporter {
 
 		$parts = array();
 		foreach ( $fields as $key => $value ) {
-			$parts[] = sprintf( '%s => %s', var_export( $key, true ), var_export( $value, true ) );
+			// var_export() writes NULL uppercase; phpcs requires null.
+			$exported = $value === null ? 'null' : var_export( $value, true );
+			$parts[] = sprintf( '%s => %s', var_export( $key, true ), $exported );
 		}
 
-		return 'array( ' . implode( ', ', $parts ) . ' )';
+		return "\tarray(\n\t\t" . implode( ",\n\t\t", $parts ) . ",\n\t)";
 	}
 }

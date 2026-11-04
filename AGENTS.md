@@ -12,8 +12,12 @@ George's PHP projects live outside this repo and apply here:
 ## Git
 
 NEVER run `git commit` — the user commits by hand. When asked for a
-commit, produce `commit-message.txt` (see the generate-commit-message
-skill) and stop; the user runs the commit themselves.
+commit, produce `commit-message.txt` and stop; the user runs the
+commit themselves. The `generate-commit-message` skill lives at
+`.devin/skills/generate-commit-message/SKILL.md`, and its canonical
+copy (shared by every `~/sites` project) is
+`~/sites/ai-coding-docs/skills/generate-commit-message/SKILL.md` —
+edit the shared copy when the procedure changes.
 
 ## Secrets
 
