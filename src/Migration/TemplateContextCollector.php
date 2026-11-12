@@ -216,7 +216,26 @@ final class TemplateContextCollector {
 	 * for root themes (no header) and falls back to the `template` option
 	 * only when style.css is missing.
 	 */
-	private function parentThemeFor( string $stylesheet, string $templateOption ): ?string {
+	/**
+	 * Whether a directory for this theme exists under the themes path
+	 * -- used to tell theme-owned `wp:pattern` namespaces (stale when
+	 * the theme is inactive) from plugin namespaces like woocommerce.
+	 */
+	public function themeDirExists( string $name ): bool {
+		return $name !== '' && is_dir( $this->themesPath . '/' . $name );
+	}
+
+	/**
+	 * Whether the theme's style.css exists under the themes path --
+	 * the file parentThemeFor reads the `Template:` header from.
+	 * When absent the resolved parent is only the `template` option's
+	 * fallback value, which a correctness check cannot verify.
+	 */
+	public function styleCssExists( string $stylesheet ): bool {
+		return $stylesheet !== '' && is_file( $this->themesPath . '/' . $stylesheet . '/style.css' );
+	}
+
+	public function parentThemeFor( string $stylesheet, string $templateOption ): ?string {
 		$styleCss = $this->themesPath . '/' . $stylesheet . '/style.css';
 		if ( is_file( $styleCss ) ) {
 			$contents = file_get_contents( $styleCss );

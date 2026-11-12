@@ -14,6 +14,10 @@ inside WordPress at all -- it's a set of Composer/PSR-4 autoloaded PHP
 CLI scripts that connect directly (via PDO) to your source multisite's
 database and your destination single-site's database.
 
+Future-direction notes (no committed code):
+[`docs/static-site-conversion-ideas.md`](docs/static-site-conversion-ideas.md)
+explores publishing individual sites as static copies on free hosting.
+
 ## Requirements
 
 - PHP 8.2+

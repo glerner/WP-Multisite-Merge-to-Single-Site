@@ -53,7 +53,9 @@ final class ThemeResolutionCheck implements AuditCheckInterface {
 
 	public function run( Connection $source, MergeConfig $config, array $sites ): array {
 		$inventory = ( new TemplateInventory() )->collect( $source, $sites );
-		$collector = TemplateContextCollector::fromUploadsPath( $config->source->uploadsPath );
+		// Theme facts resolve against the deploy themes dir -- the
+		// theme version the merge will serve -- not the source's copy.
+		$collector = TemplateContextCollector::fromUploadsPath( $config->destination->uploadsPath );
 
 		$findings = array();
 		foreach ( $sites as $site ) {
@@ -70,7 +72,7 @@ final class ThemeResolutionCheck implements AuditCheckInterface {
 						'site %d "%s": stylesheet="%s", template option="%s", resolved parent="%s"'
 						. ' -- stale option splits template resolution (files follow the option,'
 						. ' pattern registration the theme header)%s'
-						. ' See docs/template-troubleshooting.md (Mode A).',
+						. ' See docs/template-troubleshooting.md, "### Mode A: stale `template` option".',
 						$site->blogId,
 						$site->title,
 						$context->stylesheet,
@@ -96,7 +98,7 @@ final class ThemeResolutionCheck implements AuditCheckInterface {
 					sprintf(
 						'site %d "%s": %d dormant wp_template/wp_template_part row(s) tagged %s'
 						. ' -- retag with bin/retag-templates.php to restore, or leave dormant.'
-						. ' See docs/template-troubleshooting.md (Mode B).',
+						. ' See docs/template-troubleshooting.md, "### Mode B: customizations scoped to an inactive theme".',
 						$site->blogId,
 						$site->title,
 						count( $dormant ),
@@ -122,7 +124,7 @@ final class ThemeResolutionCheck implements AuditCheckInterface {
 					sprintf(
 						'site %d "%s": stylesheet="%s" ships no templates/*.html and has no parent'
 						. ' -- classic (or missing) theme; contributes content only.'
-						. ' See docs/template-troubleshooting.md (Mode E).',
+						. ' See docs/template-troubleshooting.md, "### Mode E: classic theme".',
 						$site->blogId,
 						$site->title,
 						$context->stylesheet

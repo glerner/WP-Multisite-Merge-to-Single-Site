@@ -220,7 +220,9 @@ foreach (
 // with the template it renders through and whether that template needs
 // rebuilding or just retagging after the merge.
 $templateInventory = ( new TemplateInventory() )->collect( $source, $sites );
-$contextCollector = TemplateContextCollector::fromUploadsPath( $config->source->uploadsPath );
+// Theme facts resolve against the deploy themes dir (the theme the
+// merge will serve), not the source's deployed copy.
+$contextCollector = TemplateContextCollector::fromUploadsPath( $config->destination->uploadsPath );
 $templateContexts = array();
 foreach ( $sites as $site ) {
 	$context = $contextCollector->collect( $source, $site, $templateInventory[ $site->blogId ] ?? array() );
@@ -233,7 +235,8 @@ foreach ( $sites as $site ) {
 			sprintf(
 				'Site %d `template` option mismatch: option="%s" but the active theme header resolves parent="%s"'
 				. ' -- file lookup follows the option while patterns register for the header theme;'
-				. ' split resolution can render parts empty. See docs/template-troubleshooting.md (Mode A).',
+				. ' split resolution can render parts empty.'
+				. ' See docs/template-troubleshooting.md, "### Mode A: stale `template` option".',
 				$site->blogId,
 				$context->templateOption,
 				$context->parentStylesheet ?? 'none'

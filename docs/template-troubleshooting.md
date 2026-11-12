@@ -11,19 +11,28 @@ enough. The header only declares intent; the `template` *option* in the
 database is what theme-file resolution actually uses, and it is only
 written at theme-activation time.
 
+Set these first — every command in this procedure uses them:
+
+    siteid=58                            # blog id on the multisite
+    siteurl='https://example.lndo.site'  # that site's URL
+    stylesheet='website-tech'            # active child theme (stylesheet option)
+    parent='twentytwentyfour'            # declared parent (the child's Template: header)
+    posts="wp_${siteid}_posts"           # posts table; adjust the wp_ prefix if yours
+                                         # differs (blog 1 is just wp_posts)
+
 1. Install the new parent theme (its directory must exist).
 2. Set the child's `Template:` header in `style.css` to the new parent.
 3. Activate the child theme. WP then writes `stylesheet=<child>` and
    `template=<header value>` together:
 
-       wp theme activate <child> --url=<site>
+       wp theme activate "$stylesheet" --url="$siteurl"
 
    If the child is *already* active this is a no-op — WP will not
    rewrite `template` for an already-active theme. Either switch away
    and back:
 
-       wp theme activate <new-parent> --url=<site>
-       wp theme activate <child> --url=<site>
+       wp theme activate "$parent" --url="$siteurl"
+       wp theme activate "$stylesheet" --url="$siteurl"
 
    (activating the parent first makes the child's re-activation a
    real switch, so both options get rewritten), or set the option by
@@ -31,28 +40,31 @@ written at theme-activation time.
 4. Manual alternative — set the `template` option directly, then flush
    caches so WP re-resolves templates:
 
-       wp option update template <new-parent> --url=<site>
-       wp cache flush --url=<site>
+       wp option update template "$parent" --url="$siteurl"
+       wp cache flush --url="$siteurl"
 
 5. Inventory leftover customizations:
 
-       php bin/retag-templates.php --site=<id>
+       php bin/retag-templates.php --site="$siteid"
 
-   or by hand (substitute your table prefix and blog id):
+   or by hand:
 
        wp db query "SELECT ID, post_name, post_type \
-         FROM wp_{id}_posts \
+         FROM $posts \
          WHERE post_type IN ('wp_template','wp_template_part') \
-         AND post_status NOT IN ('trash','auto-draft')" --url=<site>
-       wp db query "SELECT ID, post_name FROM wp_{id}_posts \
+         AND post_status NOT IN ('trash','auto-draft')" --url="$siteurl"
+       wp db query "SELECT ID, post_name FROM $posts \
          WHERE post_type='wp_global_styles' \
-         AND post_name <> 'wp-global-styles-<stylesheet>'" --url=<site>
+         AND post_name <> 'wp-global-styles-${stylesheet}'" --url="$siteurl"
 
    Any `post_name` containing `//` is dormant regardless of its
    term — that is the old "theme//slug" storage format. Any bare
    `post_name` (`footer`) whose `wp_theme` term is not the active
    stylesheet is dormant too.
-6. Verify visually — `php bin/template-screenshots.php --site=<id>`
+   After `--apply`, also rewrite leftover `"theme":"<old-theme>"`
+   attributes inside the retagged rows' `post_content` — retag
+   does not touch content (Mode B, below).
+6. Verify visually — `php bin/template-screenshots.php --site="$siteid"`
    is the fastest proof the parts render.
 
 "Does WordPress need a 'change parent' function?" Arguably yes —
@@ -94,7 +106,7 @@ active theme → the active theme's file → the parent's file.
 Each needs a different fix. Diagnose before repairing — two of these
 produce identical symptoms.
 
-### A. Stale `template` option — including the split-resolution trap
+### Mode A: stale `template` option — including the split-resolution trap
 
 Site was once on a different parent (or standalone theme);
 `stylesheet` was updated but `template` was not. The damage is worse
@@ -129,37 +141,42 @@ Detect — `stylesheet` vs active theme, `template` vs the active
 theme's declared `Template:` header. `bin/template-screenshots.php`
 warns on this mismatch. To check by hand:
 
-    wp option get stylesheet --url=<site>          # active theme dir
-    wp option get template --url=<site>           # must equal the
-                                                  # child's Template:
-                                                  # header (or the
-                                                  # stylesheet itself
-                                                  # if standalone)
+    siteurl='https://example.lndo.site'            # site being checked
+    stylesheet='website-tech'                      # active theme dir
+    wp option get stylesheet --url="$siteurl"      # active theme dir
+    wp option get template --url="$siteurl"        # must equal the
+                                                   # child's Template:
+                                                   # header (or the
+                                                   # stylesheet itself
+                                                   # if standalone)
     grep -i '^Template:' \
-      wp-content/themes/<stylesheet>/style.css    # declared parent
+      "wp-content/themes/$stylesheet/style.css"    # declared parent
 
     # Is the rendered part empty?  <footer class="wp-block-template-part">
     # with nothing inside is the signature of a split-resolved part.
-    curl -s <site-url> | grep -A2 'wp-block-template-part'
+    curl -s "$siteurl" | grep -A2 'wp-block-template-part'
 
     # Which patterns actually registered? Use the slug the part's
     # wp:pattern block references, e.g. twentytwentyfour/footer:
-    wp eval 'var_dump( WP_Block_Patterns_Registry::get_instance()->is_registered( "twentytwentyfour/footer" ) );' \
-      --url=<site>
+    pattern='twentytwentyfour/footer'
+    wp eval "var_dump( WP_Block_Patterns_Registry::get_instance()->is_registered( \"$pattern\" ) );" \
+      --url="$siteurl"
 
     # Or dump every registered pattern name + title:
     wp eval 'foreach ( WP_Block_Patterns_Registry::get_instance()->get_all_registered() as $p ) { echo $p["name"], " | ", $p["title"], "\n"; }' \
-      --url=<site>
+      --url="$siteurl"
 
 Fix (per site, on BOTH source and destination — the stale value
 migrates verbatim). Note `wp theme activate` is a NO-OP when the
 stylesheet is already correct — it will not rewrite `template`, so
 set the option directly:
 
-    wp option update template <correct-parent> --url=<site>
-    wp cache flush --url=<site>
+    siteurl='https://example.lndo.site'   # site being fixed
+    parent='twentytwentyfive'             # the child's Template: header value
+    wp option update template "$parent" --url="$siteurl"
+    wp cache flush --url="$siteurl"
 
-### B. Customizations scoped to an inactive theme — or stored in the old post_name format
+### Mode B: customizations scoped to an inactive theme — or stored in the old post_name format
 
 `wp_template`/`wp_template_part` rows are dormant when resolution
 cannot match them — two shapes:
@@ -191,19 +208,22 @@ prefixed row is older still or an import artifact.
 Detect — the retag tool's plan mode lists both shapes (plus dormant
 `wp_global_styles`):
 
-    php bin/retag-templates.php --site=<id>
+    siteid=58                             # blog id on the multisite
+    php bin/retag-templates.php --site="$siteid"
 
 Or by hand: any `post_name` containing `//` is dormant regardless of
 term; a bare `post_name` is dormant only when its `wp_theme` term is
 not the active stylesheet (or missing):
 
+    siteid=58                             # blog id on the multisite
+    siteurl='https://example.lndo.site'   # that site's URL
+    posts="wp_${siteid}_posts"            # adjust the wp_ prefix if yours differs
     wp db query "SELECT ID, post_name, post_type \
-      FROM wp_{id}_posts \
+      FROM $posts \
       WHERE post_type IN ('wp_template','wp_template_part')" \
-      --url=<site>
-Note: set your actual prefix (e.g. `wp_`) and site ID (e.g. `58` instead of `{id}`) in the query.
+      --url="$siteurl"
 
-Fix: `php bin/retag-templates.php --site=<id>` to plan, `--apply` to
+Fix: `php bin/retag-templates.php --site="$siteid"` to plan, `--apply` to
 retag (post_name normalized to the bare slug, `wp_theme` term
 re-pointed at the active stylesheet, `_wp_page_template` IDs
 rewritten — one transaction). `--only=<slug,...>` narrows it. Watch
@@ -211,11 +231,84 @@ for the tool's "CONFIRMED PRESENT" warnings: if a live row already
 covers that slug, retagging creates a duplicate — resolve by hand
 first. `wp_global_styles` rows are only reported, never retagged.
 
-### C. Correctly-scoped rows with stale content — the trap
+The dormant `wp_global_styles` rows the tools report need no action
+in the usual case — they are the inactive theme's Site Editor
+customizations (theme.json overrides: colors, fonts, layout), inert
+while that theme is off. Reviving one under the active theme is a
+manual job today (PLAN.md lists it as a possible follow-up feature);
+deleting is safe only when the customizations are unwanted. Rows
+holding just the untouched skeleton marker JSON
+(`{"version": N, "isGlobalStylesUserThemeJSON": true}`) carry no
+customizations at all — the tools mark them `empty` and there is
+nothing to keep.
+
+**Picking the winner on CONFIRMED PRESENT.** A listing cannot tell
+a stale duplicate from a real customization (Mode C's judgment
+call), so dump both rows' content and diff. The retag plan prints
+the two post IDs on the CONFIRMED PRESENT line — copy them into
+`dormantid`/`liveid` below. Block markup is nearly
+one line — split before `<!--` first, one block per line, or the
+diff just says "line 1 changed":
+
+    siteurl='https://example.lndo.site'   # site being checked
+    dormantid=1246                        # dormant row's post ID
+    liveid=1247                           # live row's post ID
+    wp post get "$dormantid" --field=post_content --url="$siteurl" > dormant.html
+    wp post get "$liveid"    --field=post_content --url="$siteurl" > live.html
+    sed 's/<!--/\n<!--/g' dormant.html > dormant.lines
+    sed 's/<!--/\n<!--/g' live.html    > live.lines
+    meld dormant.lines live.lines   # or code --diff, diff -u
+
+Compare against the same `parts/` file in child and parent too — when
+both rows are junk, deleting both restores the file (check it
+exists first; see "Before deleting" in Mode C). Default to the
+live row: it is what renders today. Retag the dormant one only
+when its content clearly wins, then delete the loser:
+`wp post delete "$postid" --force --url="$siteurl"` —
+`wp_template`/`wp_template_part` posts do not support trash, so
+the delete is permanent; dump the loser's `post_content` first if
+you want a fallback copy.
+
+**Retag does not fix `theme` attributes inside `post_content`.** It
+rewrites `post_name`, the `wp_theme` term, and `_wp_page_template`
+IDs — nothing else. A retagged template's inner references keep
+naming the old theme:
+`<!-- wp:template-part {"slug":"header","theme":"<old-theme>"} /-->`.
+Once the template is live, that block asks for
+`<old-theme>//header`: no DB row matches (the part's term moved
+too), so it falls back to the *old theme's* part file — or renders
+empty when that theme is gone or its pattern is unregistered. The
+Site Editor does not expose a block's `theme` attribute; fix by
+wp-cli, per retagged row:
+
+    siteurl='https://example.lndo.site'   # site being fixed
+    postid=1246                           # a retagged row's post ID
+    oldtheme='twentytwentythree'          # the theme the row was tagged to
+    stylesheet='website-tech'             # active theme dir
+    wp post get "$postid" --field=post_content --url="$siteurl" \
+      | grep -o '"theme":"[^"]*"'         # list the theme attrs
+    wp post get "$postid" --field=post_content --url="$siteurl" > t.html
+    sed -i "s/\"theme\":\"$oldtheme\"/\"theme\":\"$stylesheet\"/g" t.html
+    wp post update "$postid" t.html --url="$siteurl"
+    rm t.html
+
+Keep the temp file inside the project dir: `lando wp` runs wp-cli
+inside the container, which sees only the app root (`/app`) — a
+host path like `/tmp/t.html` fails with "Unable to read content".
+Redirects (`wp post get ... > /tmp/x`) are fine; the shell does
+those on the host. Only file *arguments* to `wp` must be under the
+project dir.
+
+Also check `wp:pattern` refs whose slug namespaces the old theme
+(`"slug":"<old-theme>/foo"`) — those resolve to patterns that only
+register while that theme is active, i.e. never. Finish with
+`wp cache flush --url="$siteurl"` and a screenshot pass.
+
+### Mode C: correctly-scoped rows with stale content — the trap
 
 A DB customization is tagged to the *active* theme but its
 `post_content` is old markup that no longer matches what the site
-should show. Neither A nor B fixes this — the row is already winning
+should show. Neither Mode A nor Mode B fixes this — the row is already winning
 resolution; it is just wrong.
 
 Site 20's header (post 1459) was exactly this: tagged
@@ -230,11 +323,18 @@ real user content. Only a content inspection separates "stale" from
 "intentional".
 
 Detect — dump the row's markup and compare it to what the theme file
-supplies:
+supplies. `bin/inspect-templates.php --site="$siteid"` prints
+`siteurl`, `stylesheet`, and `parent` on its `vars:` line and labels
+every row `postid=` — copy them straight into these variables:
 
-    wp post get <id> --field=post_content --url=<site>
-    cat wp-content/themes/<stylesheet>/parts/<slug>.html   # child
-    cat wp-content/themes/<parent>/parts/<slug>.html       # parent
+    siteurl='https://example.lndo.site'   # site being checked
+    postid=1459                           # the suspicious row's post ID
+    slug='header'                         # the part or template slug
+    stylesheet='website-tech'             # child (the stylesheet option)
+    parent='twentytwentyfour'             # parent (the template option)
+    wp post get "$postid" --field=post_content --url="$siteurl"
+    cat "wp-content/themes/$stylesheet/parts/$slug.html"   # child
+    cat "wp-content/themes/$parent/parts/$slug.html"       # parent
 
 Stale signals: old plugin shortcodes, outdated nav links, a layout
 that pre-dates the current design. Intentional signals: custom links,
@@ -245,8 +345,10 @@ to the theme file (child first, then parent — which is the correct,
 current header/footer) — **but only after confirming a file actually
 exists to fall back to** (see "Before deleting" below):
 
-    wp post delete <id> --force --url=<site>
-    wp cache flush --url=<site>
+    siteurl='https://example.lndo.site'   # site being fixed
+    postid=1459                           # the stale row's post ID
+    wp post delete "$postid" --force --url="$siteurl"
+    wp cache flush --url="$siteurl"
 
 **Before deleting, verify the theme really ships that slug.** If
 neither child nor parent has the file, deleting the row removes the
@@ -273,7 +375,7 @@ Then `bin/reset-destination.php` + `php bin/migrate.php` so the stale
 row is not recreated on the destination (the migration only copies
 what exists; deleting at source before a fresh migrate is cleanest).
 
-### D. Malformed markup inside a customization
+### Mode D: malformed markup inside a customization
 
 Observed: a stray close comment `<!-- /acp-commands:group -->` where
 `<!-- /wp:group -->` belonged. Harmless — it renders as an HTML
@@ -284,10 +386,12 @@ Detect — dump the content and list every close-tag name; anything
 whose namespace isn't `wp:` or a known plugin block, or that doesn't
 pair with an opener of the same name, is malformed:
 
-    wp post get <id> --field=post_content --url=<site> \
+    siteurl='https://example.lndo.site'   # site being checked
+    postid=1459                           # the row's post ID
+    wp post get "$postid" --field=post_content --url="$siteurl" \
       | grep -o '<!-- /[a-zA-Z0-9:_-]* -->'
 
-### E. Classic theme — nothing to diagnose
+### Mode E: classic theme — nothing to diagnose
 
 If the site's `stylesheet` is a classic (PHP-template) theme, none of
 the above applies: there are no `wp_template`/`wp_template_part`/
@@ -314,23 +418,29 @@ slot because the area is what matters.
 
 ## Diagnostic checklist
 
-Run in order — each step rules out a mode:
+Run in order — each step rules out a mode. Commands use the TLDR
+variables (`siteid`, `siteurl`, `stylesheet`, `parent`):
 
-1. `stylesheet` vs `template` options (mode A). Remember: the merge
+1. `stylesheet` vs `template` options (Mode A). Remember: the merge
    only uses the MAIN site's `template` value — do not sweep subsites
    for this specific staleness for migration purposes; a subsite's
    own value only matters for viewing that subsite.
-2. `php bin/retag-templates.php --site=<id>` in plan mode (mode B;
-   also lists dormant `wp_global_styles`).
+2. `php bin/retag-templates.php --site="$siteid"` in plan mode (Mode B;
+   also lists dormant `wp_global_styles`). On CONFIRMED PRESENT,
+   diff the dormant row against the live one and pick a winner
+   before applying (Mode B).
 3. For any suspicious row, dump `post_content` and compare against
-   what the theme file supplies (mode C). Presence of intentional
+   what the theme file supplies (Mode C). Presence of intentional
    content (custom links, plugin blocks, styled layout) means KEEP.
-4. Re-screenshot: `php bin/template-screenshots.php --site=<id>`
+4. After any retag: rewrite leftover `"theme":"<old-theme>"` attributes
+   in the retagged rows' `post_content` (Mode B), then re-run the
+   retag plan — it should report no dormant rows.
+5. Re-screenshot: `php bin/template-screenshots.php --site="$siteid"`
    before and after any repair — it is the fastest visual proof.
 
 ## Do not auto-repair (for now)
 
-Several modes, several different fixes — and mode C requires a
+Several modes, several different fixes — and Mode C requires a
 judgment call a tool cannot make (delete vs keep). The checklist
 above is the documented starting point; if new failure modes
 appear, extend this doc. A detection pass in the integrity checker

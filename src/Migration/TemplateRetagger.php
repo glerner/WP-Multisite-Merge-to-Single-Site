@@ -60,20 +60,59 @@ final class TemplateRetagger {
 	}
 
 	/**
+	 * The site's `template` option -- the recorded parent theme, which
+	 * can lag the active theme's `Template:` header after a manual
+	 * theme switch. Falls back to the stylesheet when the option is
+	 * missing, matching TemplateContextCollector.
+	 */
+	public function templateOption(): string {
+		$options = $this->source->siteTable( 'options', $this->blogId );
+		$value   = $this->source->fetchScalar(
+			sprintf( 'SELECT option_value FROM %s WHERE option_name = :name', $options ),
+			array( 'name' => 'template' )
+		);
+
+		return is_string( $value ) && $value !== '' ? $value : $this->stylesheet();
+	}
+
+	/**
+	 * The site's front-end URL (the `home` option, falling back to
+	 * `siteurl`) for wp-cli `--url=` arguments, or '' when neither
+	 * option is set.
+	 */
+	public function siteUrl(): string {
+		$options = $this->source->siteTable( 'options', $this->blogId );
+		foreach ( array( 'home', 'siteurl' ) as $name ) {
+			$value = $this->source->fetchScalar(
+				sprintf( 'SELECT option_value FROM %s WHERE option_name = :name', $options ),
+				array( 'name' => $name )
+			);
+			if ( is_string( $value ) && $value !== '' ) {
+				return $value;
+			}
+		}
+
+		return '';
+	}
+
+	/**
 	 * The retag plan for this site.
 	 *
 	 * @return array{active: string,
 	 *               operations: array<int, array{id: int, postType: string, slug: string,
 	 *                                            oldName: string, newName: string,
 	 *                                            oldTheme: string, oldId: string, newId: string,
-	 *                                            activeExists: bool, metaRefs: int}>,
-	 *               dormantGlobalStyles: array<int, array{id: int, name: string}>}
+	 *                                            activeExists: bool, activeId: int|null, metaRefs: int}>,
+	 *               dormantGlobalStyles: array<int, array{id: int, name: string, empty: bool}>}
 	 *         operations: one per dormant row. activeExists means a
 	 *         live row (bare slug + active theme term) already covers
 	 *         the slug, so retagging creates a duplicate and the
-	 *         caller should force a human decision. dormantGlobalStyles
-	 *         are dormant theme customizations, not page templates
-	 *         -- report only.
+	 *         caller should force a human decision; activeId is that
+	 *         live row's post ID for the doc's diff procedure.
+	 *         dormantGlobalStyles are dormant theme customizations,
+	 *         not page templates -- report only; 'empty' marks rows
+	 *         holding just the skeleton marker JSON (no
+	 *         customizations to keep).
 	 */
 	public function plan(): array {
 		$active   = $this->stylesheet();
@@ -125,6 +164,27 @@ final class TemplateRetagger {
 				? $oldName
 				: ( $oldTheme !== '' ? $oldTheme . '//' . $slug : '' );
 
+			$liveId = $this->source->fetchScalar(
+				sprintf(
+					'SELECT p.ID FROM %s p'
+					. ' JOIN %s r ON r.object_id = p.ID'
+					. ' JOIN %s x ON r.term_taxonomy_id = x.term_taxonomy_id'
+					. ' JOIN %s t ON x.term_id = t.term_id'
+					. ' WHERE p.post_type = :type AND p.post_name = :slug'
+					. " AND x.taxonomy = 'wp_theme' AND t.name = :active"
+					. ' LIMIT 1',
+					$posts,
+					$rels,
+					$tax,
+					$terms
+				),
+				array(
+					'type'   => (string) $row['post_type'],
+					'slug'   => $slug,
+					'active' => $active,
+				)
+			);
+
 			$operations[] = array(
 				'id'           => (int) $row['ID'],
 				'postType'     => (string) $row['post_type'],
@@ -134,25 +194,8 @@ final class TemplateRetagger {
 				'oldTheme'     => $oldTheme,
 				'oldId'        => $oldId,
 				'newId'        => $active . '//' . $slug,
-				'activeExists' => (int) $this->source->fetchScalar(
-					sprintf(
-						'SELECT COUNT(*) FROM %s p'
-						. ' JOIN %s r ON r.object_id = p.ID'
-						. ' JOIN %s x ON r.term_taxonomy_id = x.term_taxonomy_id'
-						. ' JOIN %s t ON x.term_id = t.term_id'
-						. ' WHERE p.post_type = :type AND p.post_name = :slug'
-						. " AND x.taxonomy = 'wp_theme' AND t.name = :active",
-						$posts,
-						$rels,
-						$tax,
-						$terms
-					),
-					array(
-						'type'   => (string) $row['post_type'],
-						'slug'   => $slug,
-						'active' => $active,
-					)
-				) > 0,
+				'activeExists' => $liveId !== null,
+				'activeId'     => $liveId !== null ? (int) $liveId : null,
 				'metaRefs'     => $oldId === ''
 					? 0
 					: (int) $this->source->fetchScalar(
@@ -170,12 +213,13 @@ final class TemplateRetagger {
 
 		$dormant = array_map(
 			static fn ( array $row ) => array(
-				'id'   => (int) $row['ID'],
-				'name' => (string) $row['post_name'],
+				'id'    => (int) $row['ID'],
+				'name'  => (string) $row['post_name'],
+				'empty' => ! GlobalStyles::hasCustomizations( (string) $row['post_content'] ),
 			),
 			$this->source->fetchAll(
 				sprintf(
-					"SELECT ID, post_name FROM %s WHERE post_type = 'wp_global_styles'"
+					"SELECT ID, post_name, post_content FROM %s WHERE post_type = 'wp_global_styles'"
 					. ' AND post_name <> :active ORDER BY post_name',
 					$posts
 				),

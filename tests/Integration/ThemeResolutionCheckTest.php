@@ -250,14 +250,15 @@ final class ThemeResolutionCheckTest extends SqliteTestCase {
 	}
 
 	/**
-	 * A MergeConfig whose source uploadsPath sits beside the tmp
+	 * A MergeConfig whose destination uploadsPath sits beside the tmp
 	 * themes dir, so TemplateContextCollector reads the fixture
-	 * style.css headers.
+	 * style.css headers (the check resolves theme facts against the
+	 * deploy dir, i.e. destination).
 	 */
 	private function config(): \MergeMultisite\Config\MergeConfig {
 		return $this->testConfig(
 			overrides: array(
-				'source' => new DatabaseConfig(
+				'source'      => new DatabaseConfig(
 					host: 'localhost',
 					port: 3306,
 					socket: null,
@@ -268,6 +269,18 @@ final class ThemeResolutionCheckTest extends SqliteTestCase {
 					tablePrefix: 'wp_',
 					uploadsPath: $this->wpContentDir . '/uploads',
 					label: 'source',
+				),
+				'destination' => new DatabaseConfig(
+					host: 'localhost',
+					port: 3306,
+					socket: null,
+					database: 'test-destination',
+					username: 'test',
+					password: '',
+					charset: 'utf8mb4',
+					tablePrefix: 'wp_',
+					uploadsPath: $this->wpContentDir . '/uploads',
+					label: 'destination',
 				),
 			)
 		);

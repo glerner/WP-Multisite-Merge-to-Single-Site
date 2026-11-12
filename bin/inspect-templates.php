@@ -6,8 +6,8 @@
  * pieces of block-theme resolution that retag-templates.php does not
  * show -- the stylesheet/template options vs the header-resolved
  * parent, every wp_template/wp_template_part row's name and wp_theme
- * term, a content preview, and any wp:pattern / wp:template-part
- * references inside the row.
+ * term, and any wp:pattern / wp:template-part references inside the
+ * row.
  *
  * Flags:
  *   OLD-FORMAT -- post_name still holds the whole "theme//slug" ID
@@ -15,20 +15,39 @@
  *   STALE-TERM -- bare post_name whose wp_theme term is not the
  *                 active stylesheet (dormant).
  *   NO-TERM    -- bare post_name with no wp_theme term (dormant).
+ *   STALE-REF  -- a resolving row whose post_content still points at
+ *                 an inactive theme: a "theme":"<old>" block
+ *                 attribute, or a wp:pattern slug namespaced to a
+ *                 theme that is neither the active one nor its
+ *                 parent. The block renders empty or from the wrong
+ *                 theme; the fix is editing the content, not a
+ *                 retag (Mode B content fix).
  * A `template` option that differs from the header-resolved parent
  * is printed as a warning: file lookup follows the option while
  * pattern registration follows the header (leading to an empty footer
  * or header or similar mistakes).
  *
+ * Every reported item prints the specifics its fix needs -- the
+ * site's siteurl/stylesheet/parent as a copy-ready "vars:" line,
+ * each row's postid and slug, and the concrete repair or inspect
+ * command -- so nothing has to be looked up twice.
+ *
+ * Theme facts (the resolved parent, theme dirs, theme files) come
+ * from the DEPLOY themes dir -- destination.uploads_path's sibling
+ * wp-content/themes, or --themes=<dir> -- because the check is
+ * "will this resolve under the theme being deployed", not "is the
+ * source's currently deployed copy correct".
+ *
  * Sites with none of these issues are listed as clean at the end.
- * Fixes: docs/template-troubleshooting.md (Modes A and B), then
- * bin/retag-templates.php for dormant rows.
+ * Fixes live in docs/template-troubleshooting.md: the option
+ * mismatch is the "Mode A" section; dormant rows are the "Mode B"
+ * section and are repaired by bin/retag-templates.php.
  *
  * Reads go straight to the source database through the configured
  * Connection, so no wp-cli or lando binary is needed.
  *
  * Usage:
- *   php bin/inspect-templates.php [--site=<blog_id>] [--config=<dir>] [--help]
+ *   php bin/inspect-templates.php [--site=<blog_id>] [--themes=<dir>] [--config=<dir>] [--help]
  *
  * @package MergeMultisite
  */
@@ -40,6 +59,7 @@ require_once __DIR__ . '/bootstrap.php';
 use MergeMultisite\Config\ConfigException;
 use MergeMultisite\Config\ConfigLoader;
 use MergeMultisite\Db\Connection;
+use MergeMultisite\Migration\GlobalStyles;
 use MergeMultisite\Migration\SiteSelector;
 use MergeMultisite\Migration\TemplateContextCollector;
 use MergeMultisite\Support\CliArguments;
@@ -84,7 +104,12 @@ if ( $onlyId !== null ) {
 	}
 }
 
-$collector   = TemplateContextCollector::fromUploadsPath( $config->source->uploadsPath );
+// Theme facts resolve against the deploy themes dir -- the theme
+// version the merge will serve -- not the source's deployed copy.
+$themesDir = $args->get( 'themes' );
+$collector = $themesDir !== null
+	? new TemplateContextCollector( $themesDir )
+	: TemplateContextCollector::fromUploadsPath( $config->destination->uploadsPath );
 $cleanTitles = array();
 $issueCount  = 0;
 
@@ -108,27 +133,79 @@ foreach ( $sites as $site ) {
 	$context    = $collector->collect( $source, $site, $rows );
 	$stylesheet = $context->stylesheet;
 	$issues     = 0;
+	$rowIssues  = 0;
+	$siteUrl    = 'https://' . $site->domain . $site->path;
+
+	// The `template` option naming the parent is CORRECT for a child
+	// theme -- it is stale only when it matches neither the stylesheet
+	// nor the header-resolved parent (Mode A). Without a style.css in
+	// the deploy themes dir the "resolved" parent is just the option
+	// echoing back, so the verdict is "unverifiable", not pass/fail.
+	$parentVerifiable = $collector->styleCssExists( $stylesheet );
+	$optionNote       = '';
+	if ( $context->templateOption !== '' ) {
+		if ( ! $parentVerifiable ) {
+			$optionNote = ' (parent unverifiable -- no style.css for this theme in the deploy themes dir)';
+		} elseif ( $context->templateOption === $stylesheet ) {
+			$optionNote = ' (= stylesheet, correct for a standalone theme)';
+		} elseif ( $context->templateOption === $context->parentStylesheet ) {
+			$optionNote = ' (= resolved parent, correct for a child theme)';
+		} else {
+			$optionNote = ' (STALE -- Mode A fix below)';
+		}
+	}
 
 	$logger->info(
 		sprintf(
-			'=== site %d "%s": stylesheet=%s, template option=%s, resolved parent=%s ===',
+			'=== site %d "%s": stylesheet=%s, template option=%s%s, resolved parent=%s ===',
 			$site->blogId,
 			$site->title,
 			$stylesheet !== '' ? $stylesheet : '(missing)',
 			$context->templateOption !== '' ? $context->templateOption : '(missing)',
-			$context->parentStylesheet ?? 'none'
+			$optionNote,
+			$parentVerifiable ? ( $context->parentStylesheet ?? 'none' ) : 'unverifiable'
+		)
+	);
+	$logger->info(
+		sprintf(
+			'  vars: siteurl="%s" stylesheet="%s" parent="%s" -- copy-ready for the commands in docs/template-troubleshooting.md',
+			$siteUrl,
+			$stylesheet !== '' ? $stylesheet : '(missing)',
+			$parentVerifiable ? ( $context->parentStylesheet ?? $stylesheet ) : '(unverifiable)'
 		)
 	);
 
-	if ( $context->templateOption !== ''
+	if ( $parentVerifiable
+		&& $context->templateOption !== ''
 		&& $context->templateOption !== $stylesheet
 		&& $context->templateOption !== $context->parentStylesheet ) {
 		$issues++;
+		$correctTemplate = $context->parentStylesheet ?? $stylesheet;
 		$logger->warning(
 			'  template option mismatch -- part files follow the option while'
 			. ' patterns register for the header-resolved parent; split resolution'
 			. ' can render parts empty (Mode A)'
 		);
+		// Warning level keeps the fix glued to the warning above --
+		// info and warning go to different streams and interleave.
+		$logger->warning(
+			sprintf(
+				'    fix (Mode A): wp option update template "%s" --url="%s"',
+				$correctTemplate,
+				$siteUrl
+			)
+		);
+		$logger->warning(
+			sprintf(
+				'    then:         wp cache flush --url="%s"  (docs/template-troubleshooting.md, "### Mode A: stale `template` option")',
+				$siteUrl
+			)
+		);
+		if ( $site->blogId !== 1 ) {
+			$logger->warning(
+				'    scope:        only this subsite\'s own rendering is affected -- its `template` option does not migrate.'
+			);
+		}
 	}
 
 	foreach ( $rows as $row ) {
@@ -147,11 +224,49 @@ foreach ( $sites as $site ) {
 				$flags[] = 'STALE-TERM';
 			}
 		}
-		$issues += count( $flags );
+		$issues    += count( $flags );
+		$rowIssues += count( $flags );
+
+		$content = (string) $row['post_content'];
+		preg_match_all( '/wp:pattern \{"slug":"([^"]+)"\}/', $content, $patternRefs );
+		preg_match_all( '/wp:template-part \{"slug":"([^"]+)"/', $content, $partRefs );
+
+		// Stale inner references on rows that otherwise resolve: a
+		// block's "theme" attribute naming an inactive theme dir, or a
+		// wp:pattern slug namespaced to one. They resolve from that
+		// theme's files or render empty when its pattern never
+		// registers (Mode B content fix). Dormant rows are skipped --
+		// their inner refs are covered by the post-retag rewrite.
+		// Plugin namespaces like woocommerce/woocommerce legitimately
+		// own rows, so only real theme directories are flagged.
+		$staleRefs = array();
+		if ( $flags === array() ) {
+			preg_match_all( '/"theme":"([^"]+)"/', $content, $themeAttrs );
+			foreach ( array_unique( $themeAttrs[1] ) as $attrTheme ) {
+				if ( $attrTheme !== $stylesheet
+					&& $attrTheme !== $context->parentStylesheet
+					&& $collector->themeDirExists( $attrTheme ) ) {
+					$staleRefs[] = sprintf( '"theme":"%s"', $attrTheme );
+				}
+			}
+			foreach ( array_unique( $patternRefs[1] ) as $ref ) {
+				$namespace = strstr( $ref, '/', true );
+				if ( $namespace !== false
+					&& $namespace !== $stylesheet
+					&& $namespace !== $context->parentStylesheet
+					&& $collector->themeDirExists( $namespace ) ) {
+					$staleRefs[] = sprintf( 'pattern "%s"', $ref );
+				}
+			}
+			if ( $staleRefs !== array() ) {
+				$flags[] = 'STALE-REF';
+				$issues++;
+			}
+		}
 
 		$logger->info(
 			sprintf(
-				'  #%d %s "%s" theme=%s%s',
+				'  postid=%d %s "%s" theme=%s%s',
 				$row['ID'],
 				$row['post_type'],
 				$slug,
@@ -160,9 +275,6 @@ foreach ( $sites as $site ) {
 			)
 		);
 
-		$content = (string) $row['post_content'];
-		preg_match_all( '/wp:pattern \{"slug":"([^"]+)"\}/', $content, $patternRefs );
-		preg_match_all( '/wp:template-part \{"slug":"([^"]+)"/', $content, $partRefs );
 		foreach ( array_unique( $patternRefs[1] ) as $ref ) {
 			$logger->info( sprintf( '    wp:pattern ref: %s', $ref ) );
 		}
@@ -170,28 +282,89 @@ foreach ( $sites as $site ) {
 			$logger->info( sprintf( '    wp:template-part ref: %s', $ref ) );
 		}
 
-		$head = substr( trim( $content ), 0, 160 );
-		if ( $head !== '' ) {
-			$logger->info( '    ' . str_replace( "\n", ' ', $head ) );
+		if ( $staleRefs !== array() ) {
+			$logger->info(
+				sprintf(
+					'    stale refs (resolve only while that theme is active): %s',
+					implode( ', ', $staleRefs )
+				)
+			);
+			$logger->info( '    fix (Mode B content):' );
+			$logger->info(
+				sprintf(
+					'      wp post get %d --field=post_content --url="%s" > t.html',
+					$row['ID'],
+					$siteUrl
+				)
+			);
+			$logger->info( '      repoint or remove the stale refs, then:' );
+			$logger->info(
+				sprintf(
+					'      wp post update %d t.html --url="%s"'
+					. '  (docs/template-troubleshooting.md, "### Mode B: customizations scoped to an inactive theme")',
+					$row['ID'],
+					$siteUrl
+				)
+			);
+		} elseif ( $flags !== array() ) {
+			$logger->info(
+				sprintf(
+					'    fix (Mode B): postid=%d slug="%s" old-theme="%s" -- php bin/retag-templates.php --site=%d --only="%d"',
+					$row['ID'],
+					$slug,
+					$theme !== '' ? $theme : '(none)',
+					$site->blogId,
+					$row['ID']
+				)
+			);
 		}
 	}
 
+	if ( $rowIssues > 0 ) {
+		$logger->info(
+			sprintf(
+				'    fix (Mode B): php bin/retag-templates.php --site=%d to plan, --apply to retag'
+				. ' (docs/template-troubleshooting.md, "### Mode B: customizations scoped to an inactive theme")',
+				$site->blogId
+			)
+		);
+	}
+
 	// Dormant wp_global_styles rows are theme customizations, not
-	// templates -- informational only (Mode B).
+	// templates -- informational only (Mode B). Rows holding just the
+	// skeleton marker JSON carry nothing worth keeping.
 	$dormantStyles = $source->fetchAll(
 		sprintf(
-			"SELECT ID, post_name FROM %s WHERE post_type = 'wp_global_styles'"
+			"SELECT ID, post_name, post_content FROM %s WHERE post_type = 'wp_global_styles'"
 			. ' AND post_name <> :active ORDER BY post_name',
 			$posts
 		),
 		array( 'active' => 'wp-global-styles-' . $stylesheet )
 	);
 	foreach ( $dormantStyles as $globalStyles ) {
+		if ( ! GlobalStyles::hasCustomizations( (string) $globalStyles['post_content'] ) ) {
+			$logger->info(
+				sprintf(
+					'  postid=%d wp_global_styles "%s" -- dormant and empty (no customizations) -- nothing to keep.',
+					$globalStyles['ID'],
+					$globalStyles['post_name']
+				)
+			);
+			continue;
+		}
 		$logger->info(
 			sprintf(
-				'  #%d wp_global_styles "%s" -- dormant theme data, not a template (retag does not touch it)',
+				'  postid=%d wp_global_styles "%s" -- dormant theme data. Revive by hand only if that theme\'s'
+				. ' customizations are wanted (docs/template-troubleshooting.md, "### Mode B: customizations scoped to an inactive theme")',
 				$globalStyles['ID'],
 				$globalStyles['post_name']
+			)
+		);
+		$logger->info(
+			sprintf(
+				'    wp post get %d --field=post_content --url="%s"',
+				$globalStyles['ID'],
+				$siteUrl
 			)
 		);
 	}
@@ -206,11 +379,13 @@ foreach ( $sites as $site ) {
 if ( $cleanTitles !== array() ) {
 	$logger->info( 'No template issues on: ' . implode( ', ', $cleanTitles ) );
 }
-$logger->info(
-	sprintf(
-		'%d flagged issue(s). See docs/template-troubleshooting.md for how to fix them (Mode A: option, Mode B: dormant rows).',
-		$issueCount
-	)
-);
+$logger->info( sprintf( '%d flagged issue(s).', $issueCount ) );
+if ( $issueCount > 0 ) {
+	$logger->info(
+		'Fixes live in docs/template-troubleshooting.md: "### Mode A: stale `template` option"'
+		. ' and "### Mode B: customizations scoped to an inactive theme" (bin/retag-templates.php).'
+		. ' "## Diagnostic checklist" runs them in order.'
+	);
+}
 
 exit( 0 );

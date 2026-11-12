@@ -39,11 +39,22 @@ always invoke it by full path. Lando apps live outside this repo (e.g.
 
 ## Verify
 
-Verify each SET of related changes (not every individual edit) with:
+Run the verify trio ONCE per task, after the last edit of the change
+set — not after each file, fix, or intermediate step:
+
 `composer test && composer phpcs && composer phpstan` (tests,
 WordPress-standard PHPCS, PHPStan 2.x). All three must pass.
 `composer test` runs plain Composer-installed PHPUnit — not the
 `phpunit-testing` framework repo.
+
+- If the run fails, fix ALL reported issues, then re-run once. Do not
+  re-run after each individual fix.
+- Do not run `phpcs` or `phpstan` on single files or subsets
+  mid-task. Wait for the one end-of-task run.
+- `phpcs` (~15s) and `phpstan` (1–2min) are slow. The shell
+  auto-backgrounds long commands — that is normal, not a hang. Wait
+  for the backgrounded command and poll its output. Never launch a
+  second copy while one is already running.
 
 ## Conventions
 

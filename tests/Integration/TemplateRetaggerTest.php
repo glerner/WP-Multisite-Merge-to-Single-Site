@@ -124,13 +124,24 @@ final class TemplateRetaggerTest extends SqliteTestCase {
 			)
 		);
 
-		// Dormant + active global styles.
+		// Dormant + active global styles. One dormant row is the
+		// untouched skeleton marker; the other holds real
+		// customizations.
 		WpTestSchema::insertPost(
 			$pdo,
 			$posts,
 			array(
 				'post_type' => 'wp_global_styles',
 				'post_name' => 'wp-global-styles-old-theme',
+			)
+		);
+		WpTestSchema::insertPost(
+			$pdo,
+			$posts,
+			array(
+				'post_type'    => 'wp_global_styles',
+				'post_name'    => 'wp-global-styles-older-theme',
+				'post_content' => '{"version": 2, "styles": {"color": {"text": "red"}}}',
 			)
 		);
 		WpTestSchema::insertPost(
@@ -171,16 +182,20 @@ final class TemplateRetaggerTest extends SqliteTestCase {
 		self::assertSame( 'old-theme//page', $pageOp['oldId'] );
 		self::assertSame( 'active-theme//page', $pageOp['newId'] );
 		self::assertTrue( $pageOp['activeExists'] );
+		self::assertSame( $ids['livePageId'], $pageOp['activeId'] );
 		self::assertSame( 1, $pageOp['metaRefs'] );
 
 		$headerOp = $byName['old-theme//header'];
 		self::assertSame( $ids['stalePartId'], $headerOp['id'] );
 		self::assertSame( 'header', $headerOp['newName'] );
 		self::assertFalse( $headerOp['activeExists'] );
+		self::assertNull( $headerOp['activeId'] );
 		self::assertSame( 0, $headerOp['metaRefs'] );
 
-		self::assertCount( 1, $plan['dormantGlobalStyles'] );
-		self::assertSame( 'wp-global-styles-old-theme', $plan['dormantGlobalStyles'][0]['name'] );
+		self::assertCount( 2, $plan['dormantGlobalStyles'] );
+		$stylesByName = array_column( $plan['dormantGlobalStyles'], 'empty', 'name' );
+		self::assertTrue( $stylesByName['wp-global-styles-old-theme'] );
+		self::assertFalse( $stylesByName['wp-global-styles-older-theme'] );
 	}
 
 	public function testPlanRetagsBareRowsByTermAndSkipsLiveRows(): void {
@@ -251,6 +266,53 @@ final class TemplateRetaggerTest extends SqliteTestCase {
 		self::assertSame( 0, $byName['orphan']['metaRefs'] );
 
 		self::assertArrayNotHasKey( 'header-banner', $byName );
+	}
+
+	public function testTemplateOptionReadsOptionAndFallsBackToStylesheet(): void {
+		[ $source ] = $this->seed();
+		$retagger   = new TemplateRetagger( $source, self::BLOG_ID );
+
+		// No `template` option seeded: standalone-theme semantics.
+		self::assertSame( 'active-theme', $retagger->templateOption() );
+
+		WpTestSchema::insertOption(
+			$source->pdo(),
+			'wp_20_options',
+			array(
+				'option_name'  => 'template',
+				'option_value' => 'recorded-parent',
+			)
+		);
+
+		self::assertSame( 'recorded-parent', $retagger->templateOption() );
+	}
+
+	public function testSiteUrlReadsHomeThenSiteurl(): void {
+		[ $source ] = $this->seed();
+		$retagger   = new TemplateRetagger( $source, self::BLOG_ID );
+
+		self::assertSame( '', $retagger->siteUrl() );
+
+		WpTestSchema::insertOption(
+			$source->pdo(),
+			'wp_20_options',
+			array(
+				'option_name'  => 'siteurl',
+				'option_value' => 'https://wp.example.test',
+			)
+		);
+		self::assertSame( 'https://wp.example.test', $retagger->siteUrl() );
+
+		// `home` wins over `siteurl` when both exist.
+		WpTestSchema::insertOption(
+			$source->pdo(),
+			'wp_20_options',
+			array(
+				'option_name'  => 'home',
+				'option_value' => 'https://example.test/site/',
+			)
+		);
+		self::assertSame( 'https://example.test/site/', $retagger->siteUrl() );
 	}
 
 	/**
