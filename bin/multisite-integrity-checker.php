@@ -48,6 +48,7 @@ use MergeMultisite\Audit\Checks\OrphanedPostAuthorCheck;
 use MergeMultisite\Audit\Checks\OrphanedPostParentCheck;
 use MergeMultisite\Audit\Checks\PluginDataCheck;
 use MergeMultisite\Audit\Checks\PluginRepoCheck;
+use MergeMultisite\Audit\Checks\PluginTableCheck;
 use MergeMultisite\Audit\Checks\PodsDetectionCheck;
 use MergeMultisite\Audit\Checks\TemplateSlugCollisionCheck;
 use MergeMultisite\Audit\Checks\TermCaseCollisionCheck;
@@ -140,6 +141,7 @@ $checks = array(
 	new ThemeResolutionCheck(),
 	new PluginDataCheck(),
 	new PluginRepoCheck(),
+	new PluginTableCheck(),
 	new PodsDetectionCheck(),
 	new MenuWidgetIntegrityCheck(),
 	new ContactPageDiscoveryCheck(),

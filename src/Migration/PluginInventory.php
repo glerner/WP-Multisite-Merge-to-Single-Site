@@ -209,6 +209,61 @@ final class PluginInventory {
 		return $this->slugsFromPluginFileList( array_keys( $decoded ) );
 	}
 
+	/**
+	 * Table names/prefixes a plugin declares in its own source, found
+	 * by scanning its PHP files for `$wpdb->prefix` concatenations
+	 * (`$wpdb->prefix . 'wsf_form'`, `{$wpdb->prefix}wsf_`).
+	 *
+	 * This is evidence-based attribution: a plugin whose table prefix
+	 * cannot be derived from its slug ("ws-form" -> "wsf_",
+	 * "sureforms" -> "srfm_", "mailin" -> "sib_") still claims its
+	 * tables because its code says so. Returns the declared literals
+	 * verbatim (e.g. "wsf_form", "wsf_form_meta", or a bare "wsf_"
+	 * prefix) -- callers match them as exact names or "_"-bounded
+	 * prefixes. Empty array when the plugin builds names some other
+	 * way (constants, variables, helpers).
+	 *
+	 * @return string[]
+	 */
+	public function declaredTableNames( string $slug ): array {
+		$path = $this->pluginsPath . '/' . $slug;
+		if ( ! is_dir( $path ) ) {
+			return array();
+		}
+
+		$prefixes = array();
+		$files    = new \RecursiveIteratorIterator(
+			new \RecursiveDirectoryIterator( $path, \FilesystemIterator::SKIP_DOTS )
+		);
+
+		foreach ( $files as $file ) {
+			if ( ! $file instanceof \SplFileInfo || $file->getExtension() !== 'php' || $file->getSize() > 1048576 ) {
+				continue;
+			}
+
+			$contents = file_get_contents( $file->getPathname() );
+			if ( ! is_string( $contents ) ) {
+				continue;
+			}
+
+			if ( preg_match_all( '/\$wpdb->prefix\s*\.\s*[\'"]([A-Za-z0-9_]+)[\'"]/', $contents, $matches ) !== false ) {
+				foreach ( $matches[1] as $prefix ) {
+					$prefixes[ $prefix ] = true;
+				}
+			}
+			if ( preg_match_all( '/\{\$wpdb->prefix\}([A-Za-z0-9_]+)/', $contents, $matches ) !== false ) {
+				foreach ( $matches[1] as $prefix ) {
+					$prefixes[ $prefix ] = true;
+				}
+			}
+		}
+
+		$prefixes = array_keys( $prefixes );
+		sort( $prefixes );
+
+		return $prefixes;
+	}
+
 	private function slugsFromSerializedPluginList( ?string $serialized ): array {
 		if ( $serialized === null ) {
 			return array();
@@ -220,7 +275,10 @@ final class PluginInventory {
 			return array();
 		}
 
-		return $this->slugsFromPluginFileList( $decoded );
+		// active_plugins is stored as plugin-file => timestamp, so the
+		// file names live in the array keys. Older formats may store a
+		// plain list, in which case the values are the file names.
+		return $this->slugsFromPluginFileList( array_is_list( $decoded ) ? $decoded : array_keys( $decoded ) );
 	}
 
 	/**

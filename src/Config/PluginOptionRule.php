@@ -148,11 +148,12 @@ final class PluginOptionRule {
 	/**
 	 * Wildcard match shared by the include/exclude lists and the
 	 * built-in exclusions: `foo*` = prefix, `*foo` = suffix,
-	 * `*foo*` = substring, otherwise exact.
+	 * `*foo*` = substring, otherwise exact. Public so
+	 * PluginTableRule (plugin-tables.php) reuses the same syntax.
 	 *
 	 * @param string[] $patterns
 	 */
-	private static function matchesAnyPattern( string $name, array $patterns ): bool {
+	public static function matchesAnyPattern( string $name, array $patterns ): bool {
 		foreach ( $patterns as $pattern ) {
 			if ( str_starts_with( $pattern, '*' ) && str_ends_with( $pattern, '*' ) ) {
 				if ( str_contains( $name, substr( $pattern, 1, -1 ) ) ) {

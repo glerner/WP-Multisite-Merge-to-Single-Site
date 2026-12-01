@@ -154,6 +154,7 @@ abstract class SqliteTestCase extends TestCase {
 			mainSite: $merged['main_site'] ?? null,
 			authorMapping: $merged['author_mapping'] ?? array(),
 			pluginRoles: $merged['plugin_roles'] ?? array(),
+			pluginTableRules: $merged['plugin_table_rules'] ?? array(),
 		);
 	}
 

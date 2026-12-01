@@ -66,12 +66,21 @@ final class BlockAttributeRewriter {
 					}
 
 					if ( is_numeric( $attributes[ $attribute ] ) ) {
-						$newId = $idMap->get( $entityType, $blogId, (int) $attributes[ $attribute ] );
+						$targetEntity = ( $blockName === 'navigation' && $attribute === 'ref' )
+							? 'wp_navigation'
+							: $entityType;
+
+						$newId = $idMap->get( $targetEntity, $blogId, (int) $attributes[ $attribute ] );
+						if ( $newId === null && $targetEntity === 'wp_navigation' ) {
+							$newId = $idMap->get( 'post', $blogId, (int) $attributes[ $attribute ] );
+						}
 						if ( $newId === null ) {
 							continue;
 						}
 
-						$attributes[ $attribute ] = $newId;
+						$attributes[ $attribute ] = is_string( $attributes[ $attribute ] )
+							? (string) $newId
+							: $newId;
 						$changed = true;
 						continue;
 					}

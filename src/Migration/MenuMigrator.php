@@ -218,6 +218,7 @@ final class MenuMigrator {
 					$warnings,
 					$logger
 				);
+				$this->fixNavigationBlockRefs( $destination, $destPostsTable, $blogId, $blockRewriter, $idMap, $dryRun );
 				$this->refreshNavMenuCounts( $destination, $destTaxonomyTable, $destRelationshipsTable, $dryRun );
 
 				if ( ! $dryRun ) {
@@ -891,6 +892,41 @@ final class MenuMigrator {
 			"SELECT * FROM {$postsTable} WHERE post_type = 'wp_navigation' AND post_status NOT IN (" . implode( ', ', $placeholders ) . ') ORDER BY ID',
 			$params
 		);
+	}
+
+	/**
+	 * Fix navigation block attributes in template parts, templates, and
+	 * posts now that wp_navigation posts are mapped in the IdMap.
+	 */
+	private function fixNavigationBlockRefs(
+		Connection $destination,
+		string $destPostsTable,
+		int $blogId,
+		BlockAttributeRewriter $blockRewriter,
+		IdMap $idMap,
+		bool $dryRun
+	): void {
+		if ( $dryRun ) {
+			return;
+		}
+
+		$rows = $destination->fetchAll(
+			"SELECT ID, post_content FROM {$destPostsTable} WHERE post_content LIKE '%wp:navigation%ref%'"
+		);
+
+		foreach ( $rows as $row ) {
+			$oldContent = (string) $row['post_content'];
+			$newContent = $blockRewriter->rewrite( $oldContent, $blogId, $idMap, self::BLOCK_REF_ATTRIBUTES );
+			if ( $newContent !== $oldContent ) {
+				$destination->execute(
+					"UPDATE {$destPostsTable} SET post_content = :content WHERE ID = :id",
+					array(
+						'content' => $newContent,
+						'id'      => (int) $row['ID'],
+					)
+				);
+			}
+		}
 	}
 
 	private function insertRelationshipRow( Connection $destination, string $relationshipsTable, int $objectId, int $termTaxonomyId ): void {

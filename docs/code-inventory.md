@@ -66,6 +66,14 @@ All real config files are gitignored; each has a `*.sample.php` committed.
 - `shortcode-ignore.php` — shortcode tag names the audit should not report
   (prose/dump noise), one per line, brackets optional.
 - `term-overrides.php` — manual term-label merge decisions.
+- `plugin-tables.php` — per-plugin custom-table rules
+  (`PluginTableRule`), the table-level counterpart of `option-keys.php`.
+  INCLUDE-BY-DEFAULT: every custom `{prefix}{blog_id}_*` table on an
+  included site migrates, active plugin or not; `exclude` is the only
+  mode that drops data, plus a small built-in list
+  (`PluginTableRule::BUILT_IN_EXCLUDED_TABLE_PATTERNS` — Action
+  Scheduler logs/claims). Unattributed tables migrate as-is and are
+  reported so nothing disappears silently.
 - `plugin-roles.php` — overrides for `PluginUsageRollup`: add/extend
   `conflict_families` (`'-slug'` removes a built-in member), `signal_map`
   aliases, and `not_a_plugin` tokens; plus `detector_extras` —
@@ -115,6 +123,14 @@ Checks in `src/Audit/Checks/`:
 - `OrphanedPostParentCheck`
 - `PluginDataCheck` — option-keys rules vs. real data.
   - Footprint probing is delegated to `PluginFootprintDetector`.
+- `PluginTableCheck` — inventories every custom `{prefix}{blog_id}_*`
+  table per site and classifies it active / inactive / unattributed /
+  configured-include / configured-exclude. Everything migrates by
+  default; the check exists so excludes stay an explicit choice, with
+  paste-ready `plugin-tables.php` exclude suggestions for inactive and
+  unattributed tables.
+  - Table-to-plugin attribution is delegated to `PluginTableMatcher`
+    (declared `$wpdb->prefix` literals win over slug-derived guesses).
 - `PluginRepoCheck` — installed ∪ DB-active plugin slugs vs. the
   wordpress.org directory.
   - `plugin_information` API per slug; HTTP 404 = absent.
@@ -378,6 +394,41 @@ security, backups, page builders).
 - `RedirectMapBuilder` — pure redirect-map formatters for all 6 exports
   (JSON, Markdown, Redirection CSV, Yoast CSV, .htaccess, nginx.conf) +
   `writeAll()`.
+
+## Plugin tables
+
+Generic custom-table migration (PLAN.md §7.5). No per-plugin adapters:
+one engine copies every custom table on an included site —
+include-by-default — and remaps only obvious ID pointers. Only
+exclude-mode `plugin-tables.php` rules drop tables.
+
+- `PluginTableInventory` — lists a site's non-core tables with row
+  counts (exact on SQLite, approximate on MySQL).
+- `PluginTableMatcher` — attributes a table's base name to plugin
+  slug(s): `$wpdb->prefix` literals declared in plugin source
+  (`PluginInventory::declaredTableNames`) win over slug-spelling
+  guesses. Shared by `PluginTableCheck` and `PluginTableMigrator`.
+- `PluginTableMigrator` — runs before `PostMigrator` in `bin/migrate.php`.
+  - Copies all custom tables by default. When the destination table does
+    not yet exist, it is created directly from the source table's schema,
+    allowing plugin update routines (dbDelta) to reconcile drift on activation.
+  - Copies rows in bulk (200-row multi-row INSERTs) over the
+    source/destination column intersection.
+  - Keeps a row's primary key when free; allocates `MAX(pk)+1`-style
+    fresh IDs on collision for numeric primary keys so two source sites
+    cannot overwrite each other. Kept IDs are reserved before collisions
+    are allocated. Non-numeric primary key collisions (e.g. string config
+    keys) are kept from destination and duplicate source rows are skipped.
+  - Records every ID in `IdMap` under `pt_{base}` (siteId = blog_id)
+    plus `MigrationTable` for resume; already-mapped rows are skipped.
+  - Remaps obvious pointers only: `user_id`-style columns → user IdMap,
+    `blog_id` → 1, `{x}_id` → a uniquely matching plugin table
+    (same-plugin matches preferred), `parent_id` in `*_meta` tables →
+    the described table. Ambiguous or unmatched columns are reported,
+    never guessed; serialized/JSON blobs are copied byte-identical.
+  - Tables whose names look like submission/entry stores
+    (`submit|entr|response|log`) produce a report warning suggesting a
+    plugin-UI export for the user's records.
 - `BlockAttributeRewriter` — rewrites `<!-- wp:name {json} -->` block
   attributes (default `ref`) via `IdMap` for PostMigrator/MenuMigrator.
 - `ShortcodeIdRewriter` — remaps attachment IDs inside whitelisted

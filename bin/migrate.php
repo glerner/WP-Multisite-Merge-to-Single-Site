@@ -71,6 +71,7 @@ use MergeMultisite\Migration\UploadsPathResolver;
 use MergeMultisite\Migration\UrlRewriteMigrator;
 use MergeMultisite\Migration\UserMigrator;
 use MergeMultisite\Migration\WidgetMigrator;
+use MergeMultisite\Migration\PluginTableMigrator;
 use MergeMultisite\Report\MenuOverviewReportWriter;
 use MergeMultisite\Report\PostMigrationTodoWriter;
 use MergeMultisite\Support\CliArguments;
@@ -162,6 +163,7 @@ try {
 	) )->migrate( $source, $destination, $config, $sites, $idMap, $mapTable, $dryRun, $logger );
 
 	if ( ! $mediaOnly ) {
+		$reports['plugin_tables'] = ( new PluginTableMigrator() )->migrate( $source, $destination, $config, $sites, $idMap, $mapTable, $dryRun, $logger );
 		$reports['posts'] = ( new PostMigrator() )->migrate( $source, $destination, $config, $sites, $idMap, $mapTable, $dryRun, $logger );
 		$reports['comments'] = ( new CommentMigrator() )->migrate( $source, $destination, $config, $sites, $idMap, $mapTable, $dryRun, $logger );
 		$reports['menus'] = ( new MenuMigrator() )->migrate( $source, $destination, $config, $sites, $idMap, $mapTable, $dryRun, $logger );

@@ -240,8 +240,9 @@ final class PostMigrator {
 							$this->updateGuid( $destination, $destPostsTable, $newId, $config->destinationUrl );
 							$this->insertPostMeta( $destination, $destPostMetaTable, $newId, $meta, $blogId, $idMap, $report );
 
-							$siteCategoryTtId = $idMap->get( 'site_category', $blogId, 'category' );
-							if ( $siteCategoryTtId === null ) {
+							$isTemplate = in_array( (string) $row['post_type'], array( 'wp_template', 'wp_template_part' ), true );
+							$siteCategoryTtId = $isTemplate ? null : $idMap->get( 'site_category', $blogId, 'category' );
+							if ( ! $isTemplate && $siteCategoryTtId === null ) {
 								$this->warn( $warnings, $logger, sprintf( 'Site %d has no site-category mapping; posts were not tagged with the site category.', $blogId ) );
 							}
 							$this->writeRelationships( $destination, $destRelationshipsTable, $newId, $relationshipsByPost[ $oldId ] ?? array(), $blogId, $siteCategoryTtId, $idMap, $report );
@@ -282,6 +283,7 @@ final class PostMigrator {
 			// Second pass per site: parents (posts + attachments) and
 			// term counts now that every post of this site is mapped.
 			$this->fixParents( $source, $destination, $destPostsTable, $blogId, $parentFixups, $idMap, $dryRun, $report, $warnings, $logger );
+			$this->fixForwardBlockRefs( $destination, $destPostsTable, $blogId, $blockRewriter, $idMap, $dryRun );
 			$this->refreshTermCounts( $destination, $destTaxonomyTable, $destRelationshipsTable, $dryRun );
 		}
 
@@ -787,6 +789,41 @@ final class PostMigrator {
 				$destination->rollBack();
 			}
 			throw $e;
+		}
+	}
+
+	/**
+	 * Second pass for block attributes: resolve forward references (such
+	 * as reusable blocks with higher IDs) now that all posts are mapped.
+	 */
+	private function fixForwardBlockRefs(
+		Connection $destination,
+		string $destPostsTable,
+		int $blogId,
+		BlockAttributeRewriter $blockRewriter,
+		IdMap $idMap,
+		bool $dryRun
+	): void {
+		if ( $dryRun ) {
+			return;
+		}
+
+		$rows = $destination->fetchAll(
+			"SELECT ID, post_content FROM {$destPostsTable} WHERE post_content LIKE '%wp:block%ref%'"
+		);
+
+		foreach ( $rows as $row ) {
+			$oldContent = (string) $row['post_content'];
+			$newContent = $blockRewriter->rewrite( $oldContent, $blogId, $idMap, self::BLOCK_REF_ATTRIBUTES );
+			if ( $newContent !== $oldContent ) {
+				$destination->execute(
+					"UPDATE {$destPostsTable} SET post_content = :content WHERE ID = :id",
+					array(
+						'content' => $newContent,
+						'id'      => (int) $row['ID'],
+					)
+				);
+			}
 		}
 	}
 

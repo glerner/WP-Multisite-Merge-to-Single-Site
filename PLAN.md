@@ -125,7 +125,7 @@ merge-multisite/
 │   │   ├── OptionsMigrator.php    # generic options + per-plugin option rules (migrate-by-default)
 │   │   ├── UrlRewriter.php        # domain collapsing + internal-link rewriting
 │   │   └── RedirectMapBuilder.php # multi-format redirect export
-│   ├── Plugins/                   # Per-plugin adapters (Yoast SEO, etc.) — pluggable, optional
+│   ├── PluginTableMigrator.php    # generic custom-table copy + obvious-ID remap (in Migration/)
 │   ├── Report/                    # Human-readable + machine-readable (JSON/CSV) report writers
 │   └── Support/                   # Logging, batching/pagination, hashing, CLI arg parsing
 ├── tests/
@@ -643,8 +643,8 @@ say "not this one" or "only partly":
     `akismet_*`).
   - `include` — documentation that the decision was considered
     (default behavior anyway).
-  - `needs_adapter` — custom tables/relationships need a `src/Plugins/`
-    adapter.
+  - `needs_adapter` — custom tables/relationships need bespoke handling
+    beyond the generic `PluginTableMigrator` (src/Migration/).
   - Credential-named options and sub-keys
     (`PluginOptionRule::isSensitiveKeyName` — password/secret/key/
     token/salt/nonce/license/credential as `_`-separated segments)
@@ -662,7 +662,7 @@ flags:
     installed** at all (leftover cruft) — still migrated under the
     default, listed for your discard decision.
   - Any active/installed plugin with **no configured handling** in
-    `option-keys.php` and no adapter in `src/Plugins/` — reported as
+    `option-keys.php` or `plugin-tables.php` — reported as
     migrated-by-default so every decision stays visible, not as a gate
     that blocks it.
 
@@ -990,7 +990,7 @@ blocking issues are found; `--strict` flag to also fail on warnings.
   method, and inline comments explaining any non-obvious WordPress
   internals being replicated (e.g. serialization quirks, GUID rules).
 - `README.md` with setup, config, and full usage instructions for all
-  three tools, plus a "how to add a plugin adapter" / "how to add a
+  three tools, plus "how to add a plugin-tables.php entry" / "how to add a
   content-audit detector" guide for reuse on other multisites.
 
 ## 12. Phased delivery

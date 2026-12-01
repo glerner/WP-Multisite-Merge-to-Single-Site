@@ -9,5 +9,28 @@
     "[php]": {
         "editor.defaultFormatter": "valeryanm.vscode-phpsab",
         "editor.formatOnSave": false
+    },
+    "intelephense.files.exclude": [
+        "**/.git/**",
+        "**/.svn/**",
+        "**/.hg/**",
+        "**/CVS/**",
+        "**/.DS_Store/**",
+        "**/node_modules/**",
+        "**/bower_components/**",
+        "**/vendor/**/{Test,test,Tests,tests}/**",
+        "**/destination-wp/**",
+        "**/wordpress/**"
+    ],
+    "files.watcherExclude": {
+        "**/.git/objects/**": true,
+        "**/.git/subtree-cache/**": true,
+        "**/node_modules/*/**": true,
+        "**/destination-wp/**": true,
+        "**/wordpress/**": true
+    },
+    "search.exclude": {
+        "**/destination-wp/**": true,
+        "**/wordpress/**": true
     }
 }

@@ -74,6 +74,8 @@ final class MergeConfig {
 	 *                                                              admin_user_id. Aliased users are not
 	 *                                                              copied; their posts are attributed to
 	 *                                                              the mapped destination user (§7.3).
+	 * @param array<string, PluginTableRule>       $pluginTableRules Custom-table migration rules, keyed by
+	 *                                                              plugin slug (from plugin-tables.php).
 	 */
 	public function __construct(
 		public readonly DatabaseConfig $source,
@@ -100,6 +102,7 @@ final class MergeConfig {
 		public readonly array $detectorExtras = array(),
 		public readonly array $divergentOptionExclusions = array(),
 		public readonly array $authorMapping = array(),
+		public readonly array $pluginTableRules = array(),
 	) {
 	}
 
@@ -117,5 +120,13 @@ final class MergeConfig {
 	 */
 	public function pluginOptionRuleFor( string $pluginSlug ): ?PluginOptionRule {
 		return $this->pluginOptionRules[ $pluginSlug ] ?? null;
+	}
+
+	/**
+	 * Look up the plugin custom-table migration rule for a given
+	 * plugin slug, if one was explicitly configured.
+	 */
+	public function pluginTableRuleFor( string $pluginSlug ): ?PluginTableRule {
+		return $this->pluginTableRules[ $pluginSlug ] ?? null;
 	}
 }

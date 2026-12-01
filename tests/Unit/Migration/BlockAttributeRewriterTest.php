@@ -121,4 +121,28 @@ final class BlockAttributeRewriterTest extends TestCase {
 			( new BlockAttributeRewriter() )->rewrite( $content, 4, $idMap, array( 'ids' => 'attachment' ) )
 		);
 	}
+
+	public function testRewritesNavigationRefViaWpNavigationIdMap(): void {
+		$idMap = new IdMap();
+		$idMap->set( 'wp_navigation', 20, 1409, 1208 );
+
+		$content = '<!-- wp:navigation {"ref":1409} /-->';
+
+		self::assertSame(
+			'<!-- wp:navigation {"ref":1208} /-->',
+			( new BlockAttributeRewriter() )->rewrite( $content, 20, $idMap, array( 'ref' => 'post' ) )
+		);
+	}
+
+	public function testRewritesWsFormIdPreservingStringType(): void {
+		$idMap = new IdMap();
+		$idMap->set( 'ws_form', 20, 1, 2 );
+
+		$content = '<!-- wp:wsf-block/form-add {"form_id":"1","form_element_id":""} /-->';
+
+		self::assertSame(
+			'<!-- wp:wsf-block/form-add {"form_id":"2","form_element_id":""} /-->',
+			( new BlockAttributeRewriter() )->rewrite( $content, 20, $idMap, array( 'form_id' => 'ws_form' ) )
+		);
+	}
 }

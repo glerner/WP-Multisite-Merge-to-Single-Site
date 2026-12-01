@@ -8,7 +8,8 @@ use MergeMultisite\Config\Endpoint\EndpointResolvers;
 
 /**
  * Loads and validates `config.php`, `sites.php`, `option-keys.php`,
- * `term-overrides.php`, `shortcode-ignore.php`, and `plugin-roles.php`
+ * `plugin-tables.php`, `term-overrides.php`, `shortcode-ignore.php`,
+ * and `plugin-roles.php`
  * from the project's `config/` directory, producing a single validated
  * MergeConfig.
  *
@@ -63,6 +64,11 @@ final class ConfigLoader {
 		$pluginOptionRules = array();
 		foreach ( $this->optionalArrayFile( 'option-keys.php' ) as $pluginSlug => $entry ) {
 			$pluginOptionRules[ $pluginSlug ] = PluginOptionRule::fromArray( (string) $pluginSlug, $entry );
+		}
+
+		$pluginTableRules = array();
+		foreach ( $this->optionalArrayFile( 'plugin-tables.php' ) as $pluginSlug => $entry ) {
+			$pluginTableRules[ $pluginSlug ] = PluginTableRule::fromArray( (string) $pluginSlug, (array) $entry );
 		}
 
 		$termOverridesRaw = $this->optionalArrayFile( 'term-overrides.php' );
@@ -125,6 +131,7 @@ final class ConfigLoader {
 				'strval',
 				is_array( $config['author_mapping'] ?? null ) ? $config['author_mapping'] : array()
 			),
+			pluginTableRules: $pluginTableRules,
 		);
 	}
 

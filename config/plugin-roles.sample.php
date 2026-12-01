@@ -11,7 +11,7 @@
  * a new content signal -- nothing needs to be copied here just to keep
  * working; prefix a family slug with '-' to remove a built-in.
  *
- * Five optional sections plus 'premium_plugins':
+ * Six optional sections plus 'premium_plugins':
  *
  * 1. 'conflict_families'
  *   family-label => list of installed-plugin directory slugs. A family is
@@ -55,7 +55,16 @@
  *   plugin configuration in one file; general, non-plugin rules stay in
  *   config.php. Both are merged.
  *
- * 6. 'premium_plugins'
+ * 6. 'plugin_categories'
+ *   category-name => list of plugin directory slugs. Informational
+ *   only -- nothing treats categories differently today. Use it to
+ *   group plugins that READ other plugins' data or bridge to external
+ *   services (automation platforms, AI, MCP connectors, marketing
+ *   syncs) so audits/reports can flag that their options and custom
+ *   tables may contain stored credentials (LLM keys, API tokens,
+ *   passwords) in whatever form the plugin chose.
+ *
+ * 7. 'premium_plugins'
  *   Flat list of plugin directory slugs installed from somewhere other
  *   than the wordpress.org plugin directory on purpose -- premium
  *   plugins (e.g. 'wpforms', 'gravityforms') or in-house code. The
@@ -151,6 +160,15 @@ return array(
 				// Matches <!-- wp:uagb/forms --> Spectra Form blocks:
 				'Spectra Form' => array( 'wp:uagb\/forms\b', 'uagb/forms' ),
 			),
+		),
+	),
+
+	'plugin_categories' => array(
+		// Plugins that read other plugins' data or bridge to external
+		// services. May store credentials for those services.
+		'data_integrations' => array(
+			// 'suretriggers',
+			// 'ai-engine',
 		),
 	),
 
